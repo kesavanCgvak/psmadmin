@@ -7,7 +7,7 @@
     },
     "servers": [
         {
-            "url": "http://psmadmin.test",
+            "url": "https://admin.prosubmarket.com",
             "description": "API server"
         }
     ],

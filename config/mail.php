@@ -113,7 +113,7 @@ return [
     'from' => [
         'address' => env('MAIL_FROM_ADDRESS', 'noreply@prosubmarket.com'),
         'name' => env('MAIL_FROM_NAME', 'Pro Subrental Marketplace'),
-        'to_address' => env('MAIL_TO_ADDRESS', 'k7.cgvak@gmail.com'),
+        'to_address' => env('MAIL_TO_ADDRESS', 'noreply@prosubmarket.com'),
     ],
 
     /*
