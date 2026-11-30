@@ -133,6 +133,7 @@ return [
     'admin' => [
         'name' => env('MAIL_FROM_NAME', 'PSM Admin'),
         'address' => env('MAIL_TO_ADMIN', 'noreply@prosubmarket.com'),
+        'panel_url' => env('ADMIN_PANEL_URL'),
     ],
 
     /*
@@ -160,7 +161,6 @@ return [
     'support_inbox' => env('SUPPORT_INBOX_EMAIL', 'support@secondwarehouse.com'),
 
     /** Sales Inbox Email   */
-
     'sales_inbox' => env('SALES_INBOX_EMAIL', 'contact@secondwarehouse.com'),
 
     /*
@@ -172,5 +172,18 @@ return [
     | local/dev APP_URL will show a broken image when the email is opened elsewhere.
     */
     'logo_url' => env('EMAIL_LOGO_URL', null),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Admin email-log retries
+    |--------------------------------------------------------------------------
+    | After the host rejects mail for the hourly limit, manual retries pause
+    | for this many seconds. Retries stay one at a time. There is no automatic
+    | resend loop.
+    |
+    */
+    'retry' => [
+        'rate_limit_cooldown_seconds' => (int) env('EMAIL_RETRY_RATE_LIMIT_COOLDOWN', 900),
+    ],
 
 ];

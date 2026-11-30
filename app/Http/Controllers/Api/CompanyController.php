@@ -18,6 +18,7 @@ use App\Models\CompanyBlock;
 use App\Models\CompanyProviderBlock;
 use App\Models\JobRating;
 use App\Support\DefaultImagePath;
+use App\Support\UserPresence;
 
 
 
@@ -849,7 +850,8 @@ class CompanyController extends Controller
                 ->whereNull('blocked_by_admin_at')
                 ->join('company_inventory', function ($join) use ($productIds) {
                     $join->on('companies.id', '=', 'company_inventory.company_id')
-                        ->whereIn('company_inventory.product_id', $productIds);
+                        ->whereIn('company_inventory.product_id', $productIds)
+                        ->whereNull('company_inventory.deleted_at');
                 })
                 ->join('inventory_master', 'inventory_master.id', '=', 'company_inventory.product_id')
                 ->leftJoin('brands', 'brands.id', '=', 'inventory_master.brand_id')
@@ -1066,7 +1068,8 @@ class CompanyController extends Controller
                 ->with(['defaultContactProfile'])
                 ->join('company_inventory', function ($join) use ($productIds) {
                     $join->on('companies.id', '=', 'company_inventory.company_id')
-                        ->whereIn('company_inventory.product_id', $productIds);
+                        ->whereIn('company_inventory.product_id', $productIds)
+                        ->whereNull('company_inventory.deleted_at');
                 })
                 ->join('inventory_master', 'inventory_master.id', '=', 'company_inventory.product_id')
                 ->select(
@@ -1175,7 +1178,7 @@ class CompanyController extends Controller
             }
 
             // 2️⃣ Get all companies except user's company (exclude admin-blocked)
-            $companies = Company::with(['country', 'state', 'city'])
+            $companies = Company::with(['country', 'state', 'city', 'defaultContactProfile'])
                 ->where('id', '!=', $user->company_id)
                 ->whereNull('blocked_by_admin_at')
                 ->get();
@@ -1262,6 +1265,20 @@ class CompanyController extends Controller
                 ->pluck('company_id')
                 ->toArray();
 
+            $onlineCompanyIds = array_flip(UserPresence::onlineCompanyIds($companyIds));
+
+            // Online companies first, then newest registrations.
+            $companies = $companies->sort(function ($a, $b) use ($onlineCompanyIds) {
+                $aOnline = isset($onlineCompanyIds[(int) $a->id]) ? 1 : 0;
+                $bOnline = isset($onlineCompanyIds[(int) $b->id]) ? 1 : 0;
+
+                if ($aOnline !== $bOnline) {
+                    return $bOnline <=> $aOnline;
+                }
+
+                return ($b->created_at?->getTimestamp() ?? 0) <=> ($a->created_at?->getTimestamp() ?? 0);
+            })->values();
+
             // 5️⃣ Final response map (no queries inside)
             $formatted = $companies->map(function ($company) use (
                 $jobRatingsAvg,
@@ -1271,7 +1288,8 @@ class CompanyController extends Controller
                 $companyRatingsCount,
                 $companyRatingsBreakdown,
                 $userRatings,
-                $blockedCompanies
+                $blockedCompanies,
+                $onlineCompanyIds
             ) {
                 // Calculate average rating and count: prioritize job_ratings (new system) if available
                 $avgRating = 0;
@@ -1316,8 +1334,13 @@ class CompanyController extends Controller
 
                     // Block status
                     'is_blocked' => in_array($company->id, $blockedCompanies),
+
+                    'default_contact_email' => $company->defaultContactProfile?->email,
+                    'default_contact_mobile' => $company->defaultContactProfile?->mobile,
+
+                    'is_online' => isset($onlineCompanyIds[(int) $company->id]),
                 ];
-            });
+            })->values();
 
             return response()->json([
                 'success' => true,

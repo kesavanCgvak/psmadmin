@@ -2,7 +2,7 @@
     "openapi": "3.0.0",
     "info": {
         "title": "PSM Partner Open API",
-        "description": "Partner APIs for provider companies to search and retrieve product inventory via API key authentication.\r\n\r\n**Getting started**\r\n1. Log in to the provider dashboard and generate an API key (`psm_pk_...`).\r\n2. Ensure your company has **Open API Access** enabled by an administrator.\r\n3. Send the API key on each request using `Authorization: Bearer {api_key}` (preferred) or `X-API-KEY: {api_key}`.\r\n\r\nResults are scoped to the provider company linked to the API key.",
+        "description": "Partner APIs for provider companies.\n\n**Getting started**\n1. Log in as a provider user and generate an API key (`psm_pk_...`).\n2. Ensure the company has **Open API Access** enabled by an administrator.\n3. Send the API key on each request using `Authorization: Bearer {api_key}` (preferred) or `X-API-KEY: {api_key}`.\n\n**Authentication**\nProduct and chat endpoints use the same provider API key. Send `Authorization: Bearer {api_key}` or `X-API-KEY: {api_key}`.\n\nA legacy key, and a key whose scopes include `products`, can call both. A key whose scopes are only `chat` can call the chat endpoints and cannot call the product endpoints.\nGenerating a key revokes the previous active key for that user. Include every scope the new key should keep.\n\nProduct results and chat conversations are limited to the provider company linked to the API key.",
         "version": "1.0.0"
     },
     "servers": [
@@ -12,6 +12,379 @@
         }
     ],
     "paths": {
+        "/api/v1/partner/chat/messages": {
+            "post": {
+                "tags": [
+                    "Partner Chat"
+                ],
+                "summary": "Submit an inbound chat message",
+                "description": "Creates a PSM chat message in a company-to-company conversation, or returns the existing message when the same external id is retried.\r\n\r\nThe API key identifies the sending company. That company must be a participant in the conversation. The sender user is the company's default contact, who must belong to that company and must not be blocked. The request cannot name a different sending company.\r\n\r\n`external_conversation_id` is stored as a company-scoped mapping. The first request for an external conversation must include `psm_conversation_id`. Later requests may omit it. There is no matching by company name, contact name, or email.\r\n\r\nRetries with the same `external_system` and `external_message_id` for the same conversation and body return HTTP 200 and do not create another message, broadcast, or notification. A reused external message id with a different body or conversation returns HTTP 409.\r\n\r\n`external_created_at` is stored for reference. Unread counts use the PSM `created_at` of the chat message.\r\n\r\nRate limit: 60 requests per minute for the authenticated company.",
+                "operationId": "partnerChatStoreMessage",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PartnerChatMessageRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "Message created. Existing chat broadcast and notification behavior runs for this new message.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean",
+                                            "example": true
+                                        },
+                                        "message": {
+                                            "type": "string",
+                                            "example": "Message sent."
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/PartnerChatMessage"
+                                        }
+                                    },
+                                    "type": "object"
+                                }
+                            }
+                        }
+                    },
+                    "200": {
+                        "description": "Idempotent retry. The original PSM message id is returned and no duplicate message is created.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean",
+                                            "example": true
+                                        },
+                                        "message": {
+                                            "type": "string",
+                                            "example": "Existing message returned."
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/PartnerChatMessage"
+                                        }
+                                    },
+                                    "type": "object"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Missing or invalid API key. A revoked key is treated as invalid.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiError"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Expired key, Open API disabled, non-provider account, API key not authorized for the partner APIs, or the conversation belongs to other companies.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiError"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "PSM conversation was not found, or the external conversation has not been mapped yet.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiError"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "The external message id was already used for a different body or conversation, or the external conversation id is mapped to a different PSM conversation.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiError"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid fields, or the authenticated company has no valid default contact to use as the sender.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ValidationError"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests (rate limit: 60 requests per minute per company).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiError"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "partnerApiKey": []
+                    }
+                ]
+            }
+        },
+        "/api/v1/partner/chat/conversations": {
+            "get": {
+                "tags": [
+                    "Partner Chat"
+                ],
+                "summary": "List conversations for mapping",
+                "description": "Returns conversations that include the authenticated company, so an integrator can choose `psm_conversation_id` for the first message mapping.\r\n\r\nThe payload is limited to the conversation id, counterparty company id and name, rental job id, and updated time. Message history is not included; use `GET /api/v1/partner/chat/conversations/{conversation}` for one conversation and its messages. Conversations that do not include the authenticated company are omitted.\r\n\r\nUses the same provider API key as the other partner public APIs. Rate limit: 60 requests per minute for the authenticated company.",
+                "operationId": "partnerChatListConversations",
+                "parameters": [
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "integer",
+                            "example": 1,
+                            "default": 1,
+                            "minimum": 1
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "integer",
+                            "example": 25,
+                            "default": 25,
+                            "maximum": 100,
+                            "minimum": 1
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Conversations fetched successfully.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean",
+                                            "example": true
+                                        },
+                                        "message": {
+                                            "type": "string",
+                                            "example": "Conversations fetched successfully."
+                                        },
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/components/schemas/PartnerChatConversation"
+                                            }
+                                        },
+                                        "meta": {
+                                            "$ref": "#/components/schemas/PaginationMeta"
+                                        }
+                                    },
+                                    "type": "object"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Missing or invalid API key.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiError"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Open API disabled, expired key, invalid provider context, or an API key that is not authorized for the partner APIs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiError"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid pagination parameters.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ValidationError"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests (rate limit: 60 requests per minute per company).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiError"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "partnerApiKey": []
+                    }
+                ]
+            }
+        },
+        "/api/v1/partner/chat/conversations/{conversation}": {
+            "get": {
+                "tags": [
+                    "Partner Chat"
+                ],
+                "summary": "Get one conversation and its messages",
+                "description": "Returns one conversation that includes the authenticated company, together with that conversation's messages.\r\n\r\nMessages are newest first and paginated with `page` and `per_page`. A deleted message is included with an empty body and `is_deleted: true`. `external_system`, `external_message_id`, and `external_conversation_id` are present only when this company stored that link; another company's external ids are omitted.\r\n\r\nAn unknown id returns 404. A conversation that does not include the authenticated company returns 403. Uses the same provider API key as the other partner public APIs. Rate limit: 60 requests per minute for the authenticated company.",
+                "operationId": "partnerChatShowConversation",
+                "parameters": [
+                    {
+                        "name": "conversation",
+                        "in": "path",
+                        "description": "PSM conversation id from the conversations list.",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "example": 123,
+                            "minimum": 1
+                        }
+                    },
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "integer",
+                            "example": 1,
+                            "default": 1,
+                            "minimum": 1
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "integer",
+                            "example": 25,
+                            "default": 25,
+                            "maximum": 100,
+                            "minimum": 1
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Conversation fetched successfully.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean",
+                                            "example": true
+                                        },
+                                        "message": {
+                                            "type": "string",
+                                            "example": "Conversation fetched successfully."
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/PartnerChatConversationDetail"
+                                        },
+                                        "meta": {
+                                            "$ref": "#/components/schemas/PaginationMeta"
+                                        }
+                                    },
+                                    "type": "object"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Missing or invalid API key.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiError"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Open API disabled, expired key, invalid provider context, API key not authorized for the partner APIs, or the conversation belongs to other companies.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiError"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Conversation was not found.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiError"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid pagination parameters.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ValidationError"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests (rate limit: 60 requests per minute per company).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiError"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "partnerApiKey": []
+                    }
+                ]
+            }
+        },
         "/api/v1/partner/products/search": {
             "get": {
                 "tags": [
@@ -513,6 +886,224 @@
                     }
                 ]
             },
+            "PartnerChatMessageRequest": {
+                "required": [
+                    "external_system",
+                    "external_message_id",
+                    "external_conversation_id",
+                    "body"
+                ],
+                "properties": {
+                    "external_system": {
+                        "description": "Stable system slug. Allowed values: rentman, flex.",
+                        "type": "string",
+                        "example": "rentman"
+                    },
+                    "external_message_id": {
+                        "type": "string",
+                        "example": "external-message-123",
+                        "maxLength": 191
+                    },
+                    "external_conversation_id": {
+                        "type": "string",
+                        "example": "external-conversation-456",
+                        "maxLength": 191
+                    },
+                    "psm_conversation_id": {
+                        "description": "Required until this external conversation id is mapped. Must be a conversation the authenticated company belongs to.",
+                        "type": "integer",
+                        "example": 123,
+                        "nullable": true
+                    },
+                    "body": {
+                        "type": "string",
+                        "example": "Hello, we have received your rental request.",
+                        "maxLength": 2000,
+                        "minLength": 1
+                    },
+                    "external_created_at": {
+                        "description": "Stored on the external message link. Unread state uses the PSM message timestamp.",
+                        "type": "string",
+                        "format": "date-time",
+                        "example": "2026-10-12T10:30:00Z",
+                        "nullable": true
+                    }
+                },
+                "type": "object"
+            },
+            "PartnerChatMessage": {
+                "properties": {
+                    "id": {
+                        "description": "PSM chat message id.",
+                        "type": "integer",
+                        "example": 55
+                    },
+                    "conversation_id": {
+                        "type": "integer",
+                        "example": 123
+                    },
+                    "external_system": {
+                        "type": "string",
+                        "example": "rentman"
+                    },
+                    "external_message_id": {
+                        "type": "string",
+                        "example": "external-message-123"
+                    },
+                    "external_conversation_id": {
+                        "type": "string",
+                        "example": "external-conversation-456"
+                    },
+                    "created_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "example": "2026-10-12T10:30:05+00:00"
+                    }
+                },
+                "type": "object"
+            },
+            "PartnerChatConversation": {
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "example": 123
+                    },
+                    "counterparty_company_id": {
+                        "type": "integer",
+                        "example": 45
+                    },
+                    "counterparty_company_name": {
+                        "type": "string",
+                        "example": "Northwind Rentals"
+                    },
+                    "rental_job_id": {
+                        "type": "integer",
+                        "example": null,
+                        "nullable": true
+                    },
+                    "updated_at": {
+                        "type": "string",
+                        "format": "date-time"
+                    }
+                },
+                "type": "object"
+            },
+            "PartnerChatHistoryMessage": {
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "example": 55
+                    },
+                    "conversation_id": {
+                        "type": "integer",
+                        "example": 123
+                    },
+                    "sender_company_id": {
+                        "type": "integer",
+                        "example": 10
+                    },
+                    "sender_company_name": {
+                        "type": "string",
+                        "example": "Provider Co",
+                        "nullable": true
+                    },
+                    "sender_user_id": {
+                        "type": "integer",
+                        "example": 8
+                    },
+                    "sender_user_name": {
+                        "type": "string",
+                        "example": "Pat Provider",
+                        "nullable": true
+                    },
+                    "body": {
+                        "type": "string",
+                        "example": "The speakers are confirmed."
+                    },
+                    "message_type": {
+                        "type": "string",
+                        "example": "text"
+                    },
+                    "created_at": {
+                        "type": "string",
+                        "format": "date-time"
+                    },
+                    "is_deleted": {
+                        "type": "boolean",
+                        "example": false
+                    },
+                    "external_system": {
+                        "type": "string",
+                        "example": "rentman",
+                        "nullable": true
+                    },
+                    "external_message_id": {
+                        "type": "string",
+                        "example": "external-message-123",
+                        "nullable": true
+                    },
+                    "external_conversation_id": {
+                        "type": "string",
+                        "example": "external-conversation-456",
+                        "nullable": true
+                    }
+                },
+                "type": "object"
+            },
+            "PartnerChatConversationDetail": {
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "example": 123
+                    },
+                    "counterparty_company_id": {
+                        "type": "integer",
+                        "example": 45
+                    },
+                    "counterparty_company_name": {
+                        "type": "string",
+                        "example": "Northwind Rentals"
+                    },
+                    "rental_job_id": {
+                        "type": "integer",
+                        "example": 15,
+                        "nullable": true
+                    },
+                    "updated_at": {
+                        "type": "string",
+                        "format": "date-time"
+                    },
+                    "messages": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/PartnerChatHistoryMessage"
+                        }
+                    }
+                },
+                "type": "object"
+            },
+            "ValidationError": {
+                "properties": {
+                    "success": {
+                        "type": "boolean",
+                        "example": false
+                    },
+                    "message": {
+                        "type": "string",
+                        "example": "Validation error"
+                    },
+                    "errors": {
+                        "type": "object",
+                        "additionalProperties": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "type": "object"
+            },
             "PaginationMeta": {
                 "properties": {
                     "page": {
@@ -538,7 +1129,7 @@
         "securitySchemes": {
             "partnerApiKey": {
                 "type": "http",
-                "description": "Provider API key from the dashboard. Format: `psm_pk_...`. Alternative header: `X-API-KEY`.",
+                "description": "Provider API key. Format: `psm_pk_...`. Product and chat routes accept this same key: legacy keys and keys that include the `products` scope. Chat also accepts a key that includes only the `chat` scope. Alternative header: `X-API-KEY`.",
                 "bearerFormat": "API Key",
                 "scheme": "bearer"
             }
@@ -553,6 +1144,10 @@
         {
             "name": "Partner Products",
             "description": "Search and retrieve provider-scoped product inventory."
+        },
+        {
+            "name": "Partner Chat",
+            "description": "Submit inbound company-to-company chat messages and list conversations the authenticated company can map."
         }
     ]
 }

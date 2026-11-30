@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\Equipment;
 use App\Models\InventoryMasterImage;
 use App\Models\Product;
 use App\Models\Category;
@@ -13,10 +14,12 @@ use App\Models\WeightUnit;
 use App\Services\BulkDeletionService;
 use App\Services\InventoryAi\AiProviderFactory;
 use App\Services\InventoryAi\InventorySpecificationEnrichmentService;
+use App\Support\AdminListLength;
 use App\Support\InventoryImageManagementService;
 use App\Support\InventoryImageSyncService;
 use App\Support\InventoryProductSearch;
 use App\Support\ProductNameNormalizer;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\Cache;
@@ -25,6 +28,11 @@ use Illuminate\Support\Facades\Schema;
 
 class ProductController extends Controller
 {
+    /**
+     * Largest page the products DataTable may load in one response.
+     * "All" is browsed in batches of this size when the filtered total is larger.
+     */
+    public const PRODUCT_LIST_MAX_PAGE_SIZE = AdminListLength::MAX_PAGE_SIZE;
     /**
      * Display a listing of the products.
      */
@@ -54,7 +62,35 @@ class ProductController extends Controller
 
         $products = $query->orderBy($sortBy, $sortOrder)->paginate(25);
 
-        return view('admin.products.products.index', compact('products'));
+        $bulkEditCategories = Cache::remember('categories_list', 3600, function () {
+            return Category::select(['id', 'name'])->orderBy('name')->get();
+        });
+
+        $bulkEditBrands = Cache::remember('brands_list', 3600, function () {
+            return Brand::select(['id', 'name'])->orderBy('name')->get();
+        });
+
+        $bulkEditSubCategories = SubCategory::query()
+            ->select(['id', 'name', 'category_id'])
+            ->with('category:id,name')
+            ->orderBy('name')
+            ->get()
+            ->map(function (SubCategory $subCategory) {
+                return [
+                    'id' => $subCategory->id,
+                    'name' => $subCategory->name,
+                    'category_id' => $subCategory->category_id,
+                    'category_name' => $subCategory->category->name ?? '',
+                ];
+            })
+            ->values();
+
+        return view('admin.products.products.index', compact(
+            'products',
+            'bulkEditCategories',
+            'bulkEditBrands',
+            'bulkEditSubCategories'
+        ));
     }
 
     /**
@@ -77,8 +113,11 @@ class ProductController extends Controller
 
             // Handle DataTables parameters
             $draw = $request->get('draw');
-            $start = $request->get('start', 0);
-            $length = $request->get('length', 25);
+            $start = max(0, (int) $request->input('start', 0));
+            $length = AdminListLength::resolve($request);
+            if ($length instanceof JsonResponse) {
+                return $length;
+            }
             $search = $request->get('search', []);
             $searchValue = is_array($search) && isset($search['value']) ? trim((string) $search['value']) : '';
             $order = $request->get('order', []);
@@ -101,6 +140,16 @@ class ProductController extends Controller
                 $query->where('is_verified', 0);
             }
 
+            // Brand, category, and sub-category filters combine with AND, search, and pagination.
+            // "none" matches a missing relation: null, unassigned, or an id the list renders as a dash.
+            foreach ([
+                'brand_id' => 'brand',
+                'category_id' => 'category',
+                'sub_category_id' => 'subCategory',
+            ] as $filterColumn => $relation) {
+                $this->applyProductCatalogFilter($query, $request->input($filterColumn), $filterColumn, $relation);
+            }
+
             // Apply search filter (AND across whitespace-separated keywords; OR across fields)
             if ($searchValue !== '') {
                 InventoryProductSearch::applyToProductQuery($query, $searchValue, true);
@@ -121,24 +170,7 @@ class ProductController extends Controller
             // Prepare data for DataTables
             $data = [];
             foreach ($products as $product) {
-                $dimensions = null;
-                if ($product->height !== null || $product->width !== null || $product->length !== null) {
-                    $h = $product->height ?? '—';
-                    $w = $product->width ?? '—';
-                    $l = $product->length ?? '—';
-                    $dimensions = "{$l} × {$w} × {$h}";
-                    if ($product->linearUnit) {
-                        $dimensions .= ' ' . $product->linearUnit->code;
-                    }
-                }
-
-                $weight = null;
-                if ($product->weight !== null) {
-                    $weight = (string) $product->weight;
-                    if ($product->weightUnit) {
-                        $weight .= ' ' . $product->weightUnit->code;
-                    }
-                }
+                $specs = $this->productListSpecPayload($product);
 
                 $data[] = [
                     'checkbox' => '', // Placeholder for checkbox column (rendered client-side)
@@ -149,8 +181,8 @@ class ProductController extends Controller
                     'sub_category' => $product->subCategory ? $product->subCategory->name : '—',
                     'psm_code' => $product->psm_code ?? '—',
                     'replacement_price' => $product->replacement_price !== null ? number_format($product->replacement_price, 2) : '—',
-                    'dimensions' => $dimensions,
-                    'weight' => $weight,
+                    'dimensions' => $specs['dimensions'],
+                    'weight' => $specs['weight'],
                     'is_verified' => $product->is_verified ?? 0,
                     'created_at' => $product->created_at ? $product->created_at->format('M d, Y') : '—',
                     'actions' => $this->getActionButtons($product)
@@ -172,6 +204,33 @@ class ProductController extends Controller
                 'data' => [],
                 'error' => 'Error loading products data: ' . $e->getMessage()
             ], 500);
+        }
+    }
+
+    /**
+     * Optional catalog filter. A positive id matches that record. "none" matches products
+     * whose relation is missing, which is what the products list renders as a dash.
+     */
+    private function applyProductCatalogFilter($query, mixed $value, string $column, string $relation): void
+    {
+        if (! is_string($value) && ! is_int($value)) {
+            return;
+        }
+
+        $value = trim((string) $value);
+        if ($value === '') {
+            return;
+        }
+
+        if ($value === 'none') {
+            $query->whereDoesntHave($relation);
+
+            return;
+        }
+
+        $filterId = filter_var($value, FILTER_VALIDATE_INT);
+        if ($filterId !== false && $filterId > 0) {
+            $query->where('inventory_master.'.$column, $filterId);
         }
     }
 
@@ -219,14 +278,23 @@ class ProductController extends Controller
         $cloneUrl = route('admin.products.clone', $product);
         $deleteUrl = route('admin.products.destroy', $product);
 
-        return '
+        $productName = htmlspecialchars((string) ($product->model ?? ''), ENT_QUOTES, 'UTF-8');
+
+        $actions = '
             <div class="btn-group">
                 <a href="' . $viewUrl . '" class="btn btn-info btn-sm" title="View">
                     <i class="fas fa-eye"></i>
                 </a>
                 <a href="' . $editUrl . '" class="btn btn-warning btn-sm" title="Edit">
                     <i class="fas fa-edit"></i>
-                </a>
+                </a>';
+
+        $actions .= '
+            <button type="button" class="btn btn-primary btn-sm enrich-product-btn" title="AI Enrichment" data-product-id="' . $product->id . '" data-product-name="' . $productName . '">
+                <i class="fas fa-robot"></i>
+            </button>';
+
+        $actions .= '
                 <a href="' . $cloneUrl . '" class="btn btn-success btn-sm" title="Clone" onclick="return confirm(\'Are you sure you want to clone this product? A new product will be created with \' (clone)\' appended to the model name.\');">
                     <i class="fas fa-copy"></i>
                 </a>
@@ -242,6 +310,8 @@ class ProductController extends Controller
                 </form>
             </div>
         ';
+
+        return $actions;
     }
 
     /**
@@ -859,66 +929,52 @@ class ProductController extends Controller
      */
     private function mergeEquipmentInventory(int $wrongProductId, int $correctProductId)
     {
-        // Get all equipment records for the wrong product (Product A), grouped by company
-        $wrongProductEquipments = DB::table('company_inventory')
+        // Eloquent queries exclude soft-deleted rows and record an audit entry per change.
+        $wrongProductEquipments = Equipment::query()
             ->where('product_id', $wrongProductId)
             ->get()
             ->groupBy('company_id');
 
-        // Get all companies that have equipment for the correct product (Product B)
-        $companiesWithCorrectProduct = DB::table('company_inventory')
+        $companiesWithCorrectProduct = Equipment::query()
             ->where('product_id', $correctProductId)
-            ->select('company_id')
-            ->distinct()
             ->pluck('company_id')
-            ->toArray();
+            ->unique()
+            ->all();
 
-        // Process each company's Product A equipment records
         foreach ($wrongProductEquipments as $companyId => $equipmentRecords) {
-            // Check if this company already has equipment for the correct product
             if (in_array($companyId, $companiesWithCorrectProduct)) {
-                // Company has both Product A and Product B
-                // Sum all Product A quantities for this company
                 $totalQuantityToMerge = $equipmentRecords->sum(function ($record) {
                     return $record->quantity ?? 0;
                 });
 
                 if ($totalQuantityToMerge > 0) {
-                    // Get the first Product B equipment record for this company
-                    $firstCorrectEquipment = DB::table('company_inventory')
+                    $firstCorrectEquipment = Equipment::query()
                         ->where('product_id', $correctProductId)
                         ->where('company_id', $companyId)
                         ->orderBy('id')
                         ->first();
 
                     if ($firstCorrectEquipment) {
-                        // Add the merged quantity to the first Product B record
-                        DB::table('company_inventory')
-                            ->where('id', $firstCorrectEquipment->id)
-                            ->increment('quantity', $totalQuantityToMerge);
+                        $firstCorrectEquipment->increment('quantity', $totalQuantityToMerge);
                     }
                 }
 
-                // Delete all Product A equipment records for this company
-                $equipmentIds = $equipmentRecords->pluck('id')->toArray();
-                DB::table('company_inventory')
-                    ->whereIn('id', $equipmentIds)
-                    ->delete();
+                foreach ($equipmentRecords as $equipment) {
+                    $equipment->delete();
+                }
             } else {
-                // Company only has Product A
-                // Update all Product A records' product_id to Product B
-                $equipmentIds = $equipmentRecords->pluck('id')->toArray();
-                DB::table('company_inventory')
-                    ->whereIn('id', $equipmentIds)
-                    ->update(['product_id' => $correctProductId]);
+                foreach ($equipmentRecords as $equipment) {
+                    $equipment->update(['product_id' => $correctProductId]);
+                }
             }
         }
 
-        // Final safety check: Delete any remaining Product A equipment records
-        // This handles edge cases where records might not have been processed above
-        DB::table('company_inventory')
+        Equipment::query()
             ->where('product_id', $wrongProductId)
-            ->delete();
+            ->get()
+            ->each(function (Equipment $equipment) {
+                $equipment->delete();
+            });
     }
 
     /**
@@ -965,6 +1021,189 @@ class ProductController extends Controller
     }
 
     /**
+     * Bulk update category, sub-category, and/or brand for selected products.
+     * Only fields present in the request are changed.
+     */
+    public function bulkUpdate(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'product_ids' => 'required|array|min:1',
+            'product_ids.*' => 'integer|min:1',
+            'category_id' => 'sometimes|required|integer|exists:categories,id',
+            'sub_category_id' => 'sometimes|required|integer|exists:sub_categories,id',
+            'brand_id' => 'sometimes|required|integer|exists:brands,id',
+        ], [
+            'product_ids.required' => 'Select at least one product.',
+            'product_ids.array' => 'Select at least one product.',
+            'product_ids.min' => 'Select at least one product.',
+            'product_ids.*.integer' => 'One or more selected products are invalid.',
+            'category_id.required' => 'Select a category to update.',
+            'category_id.exists' => 'The selected category does not exist.',
+            'sub_category_id.required' => 'Select a sub-category to update.',
+            'sub_category_id.exists' => 'The selected sub-category does not exist.',
+            'brand_id.required' => 'Select a brand to update.',
+            'brand_id.exists' => 'The selected brand does not exist.',
+        ]);
+
+        $validator->after(function ($validator) use ($request) {
+            if (! $request->exists('category_id') && ! $request->exists('sub_category_id') && ! $request->exists('brand_id')) {
+                $validator->errors()->add('fields', 'Select at least one field to update.');
+            }
+        });
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'message' => $validator->errors()->first(),
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $productIds = array_values(array_unique(array_map('intval', $request->input('product_ids'))));
+        $products = Product::query()
+            ->whereIn('id', $productIds)
+            ->get(['id', 'category_id', 'sub_category_id', 'brand_id']);
+
+        if ($products->count() !== count($productIds)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'One or more selected products could not be found.',
+            ], 422);
+        }
+
+        $relationshipError = $this->validateBulkCategoryRelationship($products, $request);
+        if ($relationshipError !== null) {
+            return response()->json([
+                'success' => false,
+                'message' => $relationshipError,
+            ], 422);
+        }
+
+        $updates = [];
+        if ($request->exists('category_id')) {
+            $updates['category_id'] = (int) $request->input('category_id');
+        }
+        if ($request->exists('sub_category_id')) {
+            $updates['sub_category_id'] = (int) $request->input('sub_category_id');
+        }
+        if ($request->exists('brand_id')) {
+            $updates['brand_id'] = (int) $request->input('brand_id');
+        }
+
+        try {
+            $updated = DB::transaction(function () use ($productIds, $updates) {
+                if (array_key_exists('brand_id', $updates)) {
+                    $brand = Brand::query()->findOrFail($updates['brand_id']);
+                    $updatedCount = 0;
+
+                    Product::query()
+                        ->whereIn('id', $productIds)
+                        ->chunkById(200, function ($chunk) use ($updates, $brand, &$updatedCount) {
+                            foreach ($chunk as $product) {
+                                $product->fill($updates);
+                                $product->setRelation('brand', $brand);
+                                $product->save();
+                                $updatedCount++;
+                            }
+                        });
+
+                    if ($updatedCount !== count($productIds)) {
+                        throw new \RuntimeException('One or more selected products could not be updated.');
+                    }
+
+                    return $updatedCount;
+                }
+
+                $updates['updated_at'] = now();
+                $updatedCount = Product::query()->whereIn('id', $productIds)->update($updates);
+
+                if ($updatedCount !== count($productIds)) {
+                    throw new \RuntimeException('One or more selected products could not be updated.');
+                }
+
+                return $updatedCount;
+            });
+        } catch (\RuntimeException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 422);
+        } catch (\Exception $e) {
+            \Log::error('Bulk product update error: ' . $e->getMessage());
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Error updating products. No changes were saved.',
+            ], 500);
+        }
+
+        $message = $updated === 1
+            ? '1 product updated successfully.'
+            : "{$updated} products updated successfully.";
+
+        return response()->json([
+            'success' => true,
+            'message' => $message,
+            'updated_count' => $updated,
+        ]);
+    }
+
+    /**
+     * Ensure a bulk category/sub-category change stays consistent with the category relationship.
+     */
+    private function validateBulkCategoryRelationship($products, Request $request): ?string
+    {
+        $updatingCategory = $request->exists('category_id');
+        $updatingSubCategory = $request->exists('sub_category_id');
+
+        if (! $updatingCategory && ! $updatingSubCategory) {
+            return null;
+        }
+
+        if ($updatingCategory && $updatingSubCategory) {
+            $subCategory = SubCategory::query()->find($request->input('sub_category_id'));
+            if (! $subCategory || (int) $subCategory->category_id !== (int) $request->input('category_id')) {
+                return 'The selected sub-category does not belong to the selected category.';
+            }
+
+            return null;
+        }
+
+        if ($updatingSubCategory) {
+            $subCategory = SubCategory::query()->find($request->input('sub_category_id'));
+            if (! $subCategory) {
+                return 'The selected sub-category does not exist.';
+            }
+
+            $mismatch = $products->contains(function (Product $product) use ($subCategory) {
+                return (int) $product->category_id !== (int) $subCategory->category_id;
+            });
+
+            if ($mismatch) {
+                return 'The selected sub-category does not belong to the category of every selected product. Update the category as well, or select products that already use this category.';
+            }
+
+            return null;
+        }
+
+        $subCategoryIds = $products->pluck('sub_category_id')->filter()->unique()->values();
+        if ($subCategoryIds->isEmpty()) {
+            return null;
+        }
+
+        $invalid = SubCategory::query()
+            ->whereIn('id', $subCategoryIds)
+            ->where('category_id', '!=', (int) $request->input('category_id'))
+            ->exists();
+
+        if ($invalid) {
+            return 'Some selected products have a sub-category that does not belong to the chosen category. Choose a sub-category as well so those products stay consistent.';
+        }
+
+        return null;
+    }
+
+    /**
      * Synchronously run AI specification enrichment for selected products.
      */
     public function bulkEnrichSpecifications(Request $request, InventorySpecificationEnrichmentService $enrichmentService)
@@ -1002,35 +1241,7 @@ class ProductController extends Controller
         try {
             $results = $enrichmentService->enrichProductsSynchronously($productIds);
 
-            $summary = [
-                'total' => count($results),
-                'success' => 0,
-                'skipped' => 0,
-                'rejected' => 0,
-                'errors' => 0,
-            ];
-
-            foreach ($results as $row) {
-                match ($row['outcome']) {
-                    'Success' => $summary['success']++,
-                    'Skipped' => $summary['skipped']++,
-                    'Still Rejected', 'Failed' => $summary['rejected']++,
-                    default => $summary['errors']++,
-                };
-            }
-
-            return response()->json([
-                'success' => true,
-                'message' => sprintf(
-                    'Enrichment complete: %d succeeded, %d skipped, %d rejected, %d errors.',
-                    $summary['success'],
-                    $summary['skipped'],
-                    $summary['rejected'],
-                    $summary['errors'],
-                ),
-                'summary' => $summary,
-                'results' => $results,
-            ]);
+            return response()->json($this->enrichmentResultPayload($results));
         } catch (\Throwable $e) {
             \Log::error('Bulk AI enrichment error: ' . $e->getMessage());
 
@@ -1039,6 +1250,128 @@ class ProductController extends Controller
                 'message' => 'Error running AI enrichment: ' . $e->getMessage(),
             ], 500);
         }
+    }
+
+    /**
+     * Synchronously re-run AI specification enrichment for one product.
+     * Existing dimensions are included so incorrect values can be replaced.
+     */
+    public function enrichSpecification(Request $request, Product $product, InventorySpecificationEnrichmentService $enrichmentService)
+    {
+        $validator = Validator::make($request->all(), [
+            'confirm_enrich' => 'accepted',
+        ], [
+            'confirm_enrich.accepted' => 'Please confirm you want to run synchronous AI enrichment.',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'message' => $validator->errors()->first(),
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        if (!AiProviderFactory::isConfigured()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'AI provider is not configured. Set OPENAI_API_KEY or GEMINI_API_KEY in .env.',
+            ], 422);
+        }
+
+        @set_time_limit(0);
+
+        try {
+            $results = $enrichmentService->enrichProductsSynchronously(
+                [(int) $product->id],
+                reevaluateExisting: true,
+            );
+
+            $product->refresh();
+            $product->load(['linearUnit:id,code', 'weightUnit:id,code']);
+
+            $payload = $this->enrichmentResultPayload($results);
+            $payload['product'] = $this->productListSpecPayload($product);
+
+            return response()->json($payload);
+        } catch (\Throwable $e) {
+            \Log::error('Product AI enrichment error: ' . $e->getMessage());
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Error running AI enrichment: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    /**
+     * @param  list<array{product_id: int, product_name: string, outcome: string, status: string, message: string}>  $results
+     * @return array{success: bool, message: string, summary: array<string, int>, results: list<array<string, mixed>>}
+     */
+    private function enrichmentResultPayload(array $results): array
+    {
+        $summary = [
+            'total' => count($results),
+            'success' => 0,
+            'skipped' => 0,
+            'rejected' => 0,
+            'errors' => 0,
+        ];
+
+        foreach ($results as $row) {
+            match ($row['outcome']) {
+                'Success' => $summary['success']++,
+                'Skipped' => $summary['skipped']++,
+                'Still Rejected', 'Failed' => $summary['rejected']++,
+                default => $summary['errors']++,
+            };
+        }
+
+        return [
+            'success' => true,
+            'message' => sprintf(
+                'Enrichment complete: %d succeeded, %d skipped, %d rejected, %d errors.',
+                $summary['success'],
+                $summary['skipped'],
+                $summary['rejected'],
+                $summary['errors'],
+            ),
+            'summary' => $summary,
+            'results' => $results,
+        ];
+    }
+
+    /**
+     * Dimensions and weight text shown in the product list.
+     *
+     * @return array{id: int, dimensions: ?string, weight: ?string}
+     */
+    private function productListSpecPayload(Product $product): array
+    {
+        $dimensions = null;
+        if ($product->height !== null || $product->width !== null || $product->length !== null) {
+            $h = $product->height ?? '—';
+            $w = $product->width ?? '—';
+            $l = $product->length ?? '—';
+            $dimensions = "{$l} × {$w} × {$h}";
+            if ($product->linearUnit) {
+                $dimensions .= ' ' . $product->linearUnit->code;
+            }
+        }
+
+        $weight = null;
+        if ($product->weight !== null) {
+            $weight = (string) $product->weight;
+            if ($product->weightUnit) {
+                $weight .= ' ' . $product->weightUnit->code;
+            }
+        }
+
+        return [
+            'id' => (int) $product->id,
+            'dimensions' => $dimensions,
+            'weight' => $weight,
+        ];
     }
 
     public function storeMasterImage(Request $request, Product $product)

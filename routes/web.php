@@ -1,8 +1,12 @@
 <?php
 
+use App\Http\Controllers\Admin\ActivityLogController;
 use App\Http\Controllers\Admin\AdminUserManagementController;
 use App\Http\Controllers\Admin\BrandController;
 use App\Http\Controllers\Admin\CategoryController;
+use App\Http\Controllers\Admin\ChatbotController as AdminChatbotController;
+use App\Http\Controllers\Admin\ChatbotConversationController;
+use App\Http\Controllers\Admin\ChatbotKnowledgeController;
 use App\Http\Controllers\Admin\CityController;
 use App\Http\Controllers\Admin\CmsPageController as AdminCmsPageController;
 use App\Http\Controllers\Admin\CompanyManagementController;
@@ -15,7 +19,6 @@ use App\Http\Controllers\Admin\EmailTemplateController;
 use App\Http\Controllers\Admin\EquipmentManagementController;
 use App\Http\Controllers\Admin\InventoryAiRejectedProductController;
 use App\Http\Controllers\Admin\InventoryAiSpecificationController;
-use App\Http\Controllers\Admin\ProductsMissingSpecificationsController;
 use App\Http\Controllers\Admin\IssueTypeController;
 use App\Http\Controllers\Admin\JobRatingsController;
 use App\Http\Controllers\Admin\LinearUnitController;
@@ -23,6 +26,8 @@ use App\Http\Controllers\Admin\LogoManagementController;
 use App\Http\Controllers\Admin\PaymentSettingsController;
 use App\Http\Controllers\Admin\PricingSchemeManagementController;
 use App\Http\Controllers\Admin\ProductController;
+use App\Http\Controllers\Admin\ProductsMissingSpecificationsController;
+use App\Http\Controllers\Admin\PsmProductSubmissionController;
 use App\Http\Controllers\Admin\RegionController;
 use App\Http\Controllers\Admin\RentalJobController;
 use App\Http\Controllers\Admin\RentalSoftwareCompanyLogoController;
@@ -31,9 +36,10 @@ use App\Http\Controllers\Admin\SmsLogController;
 use App\Http\Controllers\Admin\StateProvinceController;
 use App\Http\Controllers\Admin\SubCategoryController;
 use App\Http\Controllers\Admin\SubscriptionManagementController;
-use App\Http\Controllers\Admin\TrialIncentiveManagementController;
 use App\Http\Controllers\Admin\SupplyJobController;
+use App\Http\Controllers\Admin\SupportSessionController;
 use App\Http\Controllers\Admin\TermsAndConditionsController;
+use App\Http\Controllers\Admin\TrialIncentiveManagementController;
 use App\Http\Controllers\Admin\UserAuthEventController;
 use App\Http\Controllers\Admin\UserManagementController;
 use App\Http\Controllers\Admin\UserRestrictionsController;
@@ -136,8 +142,20 @@ Route::middleware(['auth', 'verified', 'admin.access'])->prefix('admin')->name('
         ->name('products.merge');
     Route::post('/products/bulk-verify', [ProductController::class, 'bulkVerify'])
         ->name('products.bulk-verify');
+    Route::post('/products/bulk-update', [ProductController::class, 'bulkUpdate'])
+        ->name('products.bulk-update');
     Route::post('/products/bulk-enrich-specifications', [ProductController::class, 'bulkEnrichSpecifications'])
         ->name('products.bulk-enrich-specifications');
+    Route::post('/products/{product}/enrich-specifications', [ProductController::class, 'enrichSpecification'])
+        ->name('products.enrich-specifications');
+
+    Route::prefix('psm-product-submissions')->name('psm-product-submissions.')->group(function () {
+        Route::get('/', [PsmProductSubmissionController::class, 'index'])->name('index');
+        Route::get('/data', [PsmProductSubmissionController::class, 'data'])->name('data');
+        Route::get('/{psmProductSubmission}', [PsmProductSubmissionController::class, 'show'])->name('show');
+        Route::post('/{psmProductSubmission}/approve', [PsmProductSubmissionController::class, 'approve'])->name('approve');
+        Route::post('/{psmProductSubmission}/reject', [PsmProductSubmissionController::class, 'reject'])->name('reject');
+    });
 
     // AI specification enrichment review
     Route::prefix('ai-specifications')->name('ai-specifications.')->group(function () {
@@ -227,7 +245,7 @@ Route::middleware(['auth', 'verified', 'admin.access'])->prefix('admin')->name('
 
     // Rental Software Company Logos
     Route::resource('rental-software-company-logos', RentalSoftwareCompanyLogoController::class)
-    ->except(['show']);
+        ->except(['show']);
 
     // Equipment
     Route::post('/equipment/{equipment}/images', [EquipmentManagementController::class, 'storeImage'])
@@ -252,6 +270,12 @@ Route::middleware(['auth', 'verified', 'admin.access'])->prefix('admin')->name('
         ->name('users.toggle-verification');
     Route::post('/users/{user}/toggle-admin', [UserManagementController::class, 'toggleAdmin'])
         ->name('users.toggle-admin');
+    Route::post('/users/{user}/assume-identity', [SupportSessionController::class, 'start'])
+        ->middleware('throttle:support-session-start')
+        ->name('users.assume-identity');
+    Route::post('/support-sessions/{supportSession}/end', [SupportSessionController::class, 'end'])
+        ->middleware('throttle:support-session-end')
+        ->name('support-sessions.end');
 
     // Job Management (Read-only)
     Route::resource('rental-jobs', RentalJobController::class)->only(['index', 'show']);
@@ -317,6 +341,19 @@ Route::middleware(['auth', 'verified', 'admin.access'])->prefix('admin')->name('
     Route::post('/cms-pages/upload-image', [AdminCmsPageController::class, 'uploadImage'])
         ->name('cms-pages.upload-image');
 
+    // AI Chatbot
+    Route::get('/chatbot', [AdminChatbotController::class, 'index'])->name('chatbot.index');
+    Route::post('/chatbot/send', [AdminChatbotController::class, 'send'])
+        ->middleware('throttle:20,1')
+        ->name('chatbot.send');
+    Route::get('/chatbot/conversations', [ChatbotConversationController::class, 'index'])
+        ->name('chatbot.conversations.index');
+    Route::get('/chatbot/conversations/{conversation}', [ChatbotConversationController::class, 'show'])
+        ->name('chatbot.conversations.show');
+    Route::resource('chatbot/knowledge', ChatbotKnowledgeController::class)
+        ->names('chatbot.knowledge')
+        ->parameters(['knowledge' => 'knowledge']);
+
     // Terms and Conditions Management
     Route::get('/terms-and-conditions', [TermsAndConditionsController::class, 'index'])
         ->name('terms-and-conditions.index');
@@ -336,9 +373,11 @@ Route::middleware(['auth', 'verified', 'admin.access'])->prefix('admin')->name('
     Route::get('/email-templates/{emailTemplate}/preview', [EmailTemplateController::class, 'preview'])
         ->name('email-templates.preview');
 
-    // Email Logs (read-only)
+    // Email Logs
     Route::get('/email-logs', [EmailLogController::class, 'index'])
         ->name('email-logs.index');
+    Route::post('/email-logs/{emailLog}/retry', [EmailLogController::class, 'retry'])
+        ->name('email-logs.retry');
     Route::get('/email-logs/{emailLog}', [EmailLogController::class, 'show'])
         ->name('email-logs.show');
 
@@ -351,6 +390,13 @@ Route::middleware(['auth', 'verified', 'admin.access'])->prefix('admin')->name('
     // User login / logout / failed login history (read-only)
     Route::get('/user-auth-events', [UserAuthEventController::class, 'index'])
         ->name('user-auth-events.index');
+
+    Route::get('/activity-logs', [ActivityLogController::class, 'index'])
+        ->name('activity-logs.index');
+    Route::get('/activity-logs/{activityLog}', [ActivityLogController::class, 'show'])
+        ->name('activity-logs.show');
+    Route::post('/activity-logs/{activityLog}/restore', [ActivityLogController::class, 'restore'])
+        ->name('activity-logs.restore');
 });
 
 require __DIR__.'/auth.php';

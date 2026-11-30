@@ -5,6 +5,8 @@ use App\Http\Controllers\Api\AuthController;
 // Duplicate import removed during formatting cleanup
 use App\Http\Controllers\Api\BrandController;
 use App\Http\Controllers\Api\CategoryController;
+use App\Http\Controllers\Api\ChatbotController as ApiChatbotController;
+use App\Http\Controllers\Api\ChatController;
 use App\Http\Controllers\Api\CityController;
 use App\Http\Controllers\Api\CmsPageController as ApiCmsPageController;
 use App\Http\Controllers\Api\CommentController;
@@ -15,7 +17,7 @@ use App\Http\Controllers\Api\CurrencyController;
 use App\Http\Controllers\Api\DateFormatController;
 use App\Http\Controllers\Api\EquipmentController;
 use App\Http\Controllers\Api\FlexInventoryController;
-use App\Http\Controllers\Api\RentmanEquipmentController;
+use App\Http\Controllers\Api\HireHopInventoryController;
 use App\Http\Controllers\Api\ForgotPasswordController;
 use App\Http\Controllers\Api\GeoController;
 use App\Http\Controllers\Api\ImportController;
@@ -27,29 +29,35 @@ use App\Http\Controllers\Api\JobNegotiationController;
 use App\Http\Controllers\Api\LocationController;
 use App\Http\Controllers\Api\MailTestController;
 use App\Http\Controllers\Api\MeasurementUnitController;
-use App\Http\Controllers\Api\PaymentStatusController;
+use App\Http\Controllers\Api\PartnerChatController;
 use App\Http\Controllers\Api\PartnerProductController;
+use App\Http\Controllers\Api\PaymentStatusController;
 use App\Http\Controllers\Api\PricingSchemeController;
 use App\Http\Controllers\Api\ProductController;
 use App\Http\Controllers\Api\PromotionalLogoController;
 use App\Http\Controllers\Api\ProviderApiKeyController;
+use App\Http\Controllers\Api\PsmEquipmentController;
+use App\Http\Controllers\Api\PsmProductSubmissionController;
 use App\Http\Controllers\Api\ReferralController;
 use App\Http\Controllers\Api\RegistrationCheckController;
 use App\Http\Controllers\Api\RentalJobActionsController;
 use App\Http\Controllers\Api\RentalJobController;
 use App\Http\Controllers\Api\RentalRequestController;
-use App\Http\Controllers\Api\RentalSoftwareController;
 use App\Http\Controllers\Api\RentalSoftwareCompanyLogoController;
+use App\Http\Controllers\Api\RentalSoftwareController;
+use App\Http\Controllers\Api\RentmanEquipmentController;
 use App\Http\Controllers\Api\StateController;
 use App\Http\Controllers\Api\StripeWebhookController;
 use App\Http\Controllers\Api\SubCategoryController;
 use App\Http\Controllers\Api\SubscriptionController;
+use App\Http\Controllers\Api\SupportSessionController as ApiSupportSessionController;
 use App\Http\Controllers\Api\SupplyJobActionsController;
 use App\Http\Controllers\Api\SupplyJobController;
 use App\Http\Controllers\Api\SupportRequestController;
 use App\Http\Controllers\Api\TermsAndConditionsController;
 use App\Http\Controllers\Api\UserProfileController;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Route;
 
 Route::post('register', [AuthController::class, 'register']);
@@ -76,6 +84,9 @@ Route::post('/mail/test', [MailTestController::class, 'testEmail']);
 
 // Payment status check (public endpoint for frontend)
 Route::get('/payment/status', [PaymentStatusController::class, 'status']);
+Route::match(['get', 'post'], '/stripe/public-key', [PaymentStatusController::class, 'publicKey']);
+Route::post('/payment/setup-intent', [PaymentStatusController::class, 'setupIntent'])
+    ->middleware('throttle:30,1');
 
 // Company user limit (public endpoint for frontend)
 Route::get('/company-user-limit', [CompanyUserLimitController::class, 'getLimit']);
@@ -88,7 +99,6 @@ Route::get('/rental-software-company-logos', [RentalSoftwareCompanyLogoControlle
 
 // Promotional company logos (public endpoint; user consent + admin approval)
 Route::get('/promotional-logos', [PromotionalLogoController::class, 'index']);
-
 
 // CMS pages (public; HTML already sanitized when saved in admin)
 Route::get('/cms-pages', [ApiCmsPageController::class, 'index']);
@@ -124,10 +134,44 @@ Route::middleware('jwt.verify')->group(function () {
 });
 
 // ------------------------------
+// 💬 Chat APIs
+// ------------------------------
+Route::middleware('jwt.verify')->prefix('chat')->group(function () {
+    Route::get('/realtime-config', [ChatController::class, 'realtimeConfig']);
+    Route::get('/unread-count', [ChatController::class, 'unreadCount']);
+    Route::get('/search', [ChatController::class, 'search'])->middleware('throttle:30,1');
+    Route::get('/notification-settings', [ChatController::class, 'notificationSettings']);
+    Route::put('/notification-settings', [ChatController::class, 'updateNotificationSettings']);
+    Route::get('/conversations', [ChatController::class, 'index']);
+    Route::post('/conversations', [ChatController::class, 'store'])->middleware('throttle:30,1');
+    Route::get('/conversations/{conversation}', [ChatController::class, 'show'])
+        ->whereNumber('conversation');
+    Route::get('/conversations/{conversation}/messages', [ChatController::class, 'messages'])
+        ->whereNumber('conversation');
+    Route::post('/conversations/{conversation}/messages', [ChatController::class, 'sendMessage'])
+        ->middleware('throttle:60,1')
+        ->whereNumber('conversation');
+    Route::delete('/conversations/{conversation}/messages/{message}', [ChatController::class, 'destroyMessage'])
+        ->middleware('throttle:60,1')
+        ->whereNumber('conversation')
+        ->whereNumber('message');
+    Route::post('/conversations/{conversation}/typing', [ChatController::class, 'typing'])
+        ->middleware('throttle:60,1')
+        ->whereNumber('conversation');
+    Route::post('/conversations/{conversation}/read', [ChatController::class, 'markRead'])
+        ->whereNumber('conversation');
+    Route::post('/conversations/{conversation}/archive', [ChatController::class, 'archive'])
+        ->whereNumber('conversation');
+    Route::post('/conversations/{conversation}/unarchive', [ChatController::class, 'unarchive'])
+        ->whereNumber('conversation');
+});
+
+// ------------------------------
 // 👤 Profile APIs
 // ------------------------------
 Route::middleware('jwt.verify')->group(function () {
     Route::get('/user/profile', [UserProfileController::class, 'getProfile']);
+    Route::post('/user/heartbeat', [UserProfileController::class, 'heartbeat']);
     Route::post('/profile/upload-picture', [UserProfileController::class, 'uploadPicture']);
     Route::post('/profile/change-password', [UserProfileController::class, 'changePassword']);
 
@@ -200,6 +244,15 @@ Route::middleware('jwt.verify')->group(function () {
 
 Route::middleware('jwt.verify')->get('/products/{product_id}', [ProductController::class, 'show'])
     ->whereNumber('product_id');
+Route::middleware('jwt.verify')->get('/psm-equipments', [PsmEquipmentController::class, 'index']);
+Route::middleware('jwt.verify')->get('/psm-equipments/{id}', [PsmEquipmentController::class, 'show'])
+    ->whereNumber('id');
+Route::middleware('jwt.verify')->post('/psm-equipments/{id}/import', [PsmEquipmentController::class, 'import'])
+    ->whereNumber('id');
+Route::middleware('jwt.verify')->get('/psm-product-submissions', [PsmProductSubmissionController::class, 'index']);
+Route::middleware('jwt.verify')->post('/psm-product-submissions', [PsmProductSubmissionController::class, 'store']);
+Route::middleware('jwt.verify')->get('/psm-product-submissions/{id}', [PsmProductSubmissionController::class, 'show'])
+    ->whereNumber('id');
 Route::middleware('jwt.verify')->get('/inventory-master/physical-details', [InventoryMasterDataController::class, 'show']);
 Route::middleware(['jwt.verify', 'throttle:5,1'])->post(
     '/inventory-master/specifications/export-sql',
@@ -236,10 +289,18 @@ Route::middleware(['jwt.verify', 'throttle:12,1'])->prefix('provider/api-keys')-
     Route::post('/{id}/revoke', [ProviderApiKeyController::class, 'revoke'])->whereNumber('id');
 });
 
-Route::prefix('v1/partner')->middleware(['provider.api.key', 'throttle:60,1'])->group(function () {
-    Route::get('/products/search', [PartnerProductController::class, 'search']);
-    Route::get('/products', [PartnerProductController::class, 'list']);
-    Route::get('/products/{product_id}', [PartnerProductController::class, 'details'])->whereNumber('product_id');
+Route::prefix('v1/partner')->group(function () {
+    Route::middleware(['provider.api.key:products', 'throttle:60,1'])->group(function () {
+        Route::get('/products/search', [PartnerProductController::class, 'search']);
+        Route::get('/products', [PartnerProductController::class, 'list']);
+        Route::get('/products/{product_id}', [PartnerProductController::class, 'details'])->whereNumber('product_id');
+    });
+
+    Route::middleware(['provider.api.key:products,chat', 'throttle:partner-chat'])->prefix('chat')->group(function () {
+        Route::get('/conversations', [PartnerChatController::class, 'conversations']);
+        Route::get('/conversations/{conversation}', [PartnerChatController::class, 'show'])->whereNumber('conversation');
+        Route::post('/messages', [PartnerChatController::class, 'store']);
+    });
 });
 
 // Flex Rental Solutions inventory import (company-specific credentials)
@@ -248,6 +309,14 @@ Route::middleware(['jwt.verify'])->prefix('flex')->group(function () {
     Route::get('/import/check', [FlexInventoryController::class, 'checkImport']);
     Route::post('/import', [FlexInventoryController::class, 'import']);
     Route::post('/link-inventory', [FlexInventoryController::class, 'linkInventory']);
+});
+
+// HireHop hire-stock import. Reads GET /modules/stock/asset_assign_list.php.
+Route::middleware(['jwt.verify'])->prefix('hirehop')->group(function () {
+    Route::get('/search', [HireHopInventoryController::class, 'search']);
+    Route::get('/import/check', [HireHopInventoryController::class, 'checkImport']);
+    Route::post('/import', [HireHopInventoryController::class, 'import']);
+    Route::post('/link-inventory', [HireHopInventoryController::class, 'linkInventory']);
 });
 
 Route::middleware(['jwt.verify'])->prefix('company-inventory')->group(function () {
@@ -295,6 +364,12 @@ Route::middleware(['jwt.verify'])->group(function () {
 Route::middleware(['jwt.verify'])->group(function () {
     Route::get('profile', [AuthController::class, 'profile']);
     Route::post('logout', [AuthController::class, 'logout']);
+});
+
+Route::middleware(['jwt.verify'])->prefix('support-sessions')->group(function () {
+    Route::get('/current', [ApiSupportSessionController::class, 'current']);
+    Route::post('/current/end', [ApiSupportSessionController::class, 'end'])
+        ->middleware('throttle:support-session-end');
 });
 
 Route::middleware(['jwt.verify'])->group(function () {
@@ -373,6 +448,16 @@ Route::middleware('jwt.verify')->group(function () {
     Route::post('/support-request', [SupportRequestController::class, 'store']);
 });
 
+// AI Chatbot API (JWT optional — guests can chat with guest_token)
+Route::prefix('chatbot')->middleware('throttle:30,1')->group(function () {
+    Route::get('/knowledge', [ApiChatbotController::class, 'knowledge']);
+    Route::get('/conversations', [ApiChatbotController::class, 'conversations']);
+    Route::post('/conversations', [ApiChatbotController::class, 'start']);
+    Route::get('/conversations/{conversationId}/messages', [ApiChatbotController::class, 'messages']);
+    Route::post('/message', [ApiChatbotController::class, 'message'])
+        ->middleware('throttle:20,1');
+});
+
 // ------------------------------
 // 💳 Stripe Webhook (No auth required)
 // ------------------------------
@@ -386,6 +471,7 @@ Route::middleware('jwt.verify')->group(function () {
     Route::get('/subscriptions/trial-incentive', [SubscriptionController::class, 'trialIncentive']);
     Route::post('/subscriptions/cancel', [SubscriptionController::class, 'cancel']);
     Route::post('/subscriptions/update-payment', [SubscriptionController::class, 'updatePaymentMethod']);
+    Route::post('/subscriptions/setup-intent', [SubscriptionController::class, 'setupIntent']);
     Route::get('/subscription/payment-method', [SubscriptionController::class, 'getPaymentMethod']);
     Route::post('/subscriptions/create', [SubscriptionController::class, 'create']);
 
@@ -403,3 +489,57 @@ Route::middleware(['web', 'auth', 'verified', 'admin.access'])->prefix('admin')-
 });
 
 // Contact Sales API (public, no authentication required)
+
+Route::get('/cache-clear', function () {
+    Artisan::call('cache:clear');
+
+    return response()->json([
+        'success' => true,
+        'message' => Artisan::output(),
+    ]);
+});
+
+Route::get('/config-clear', function () {
+    Artisan::call('config:clear');
+
+    return response()->json([
+        'success' => true,
+        'message' => Artisan::output(),
+    ]);
+});
+
+Route::get('/route-clear', function () {
+    Artisan::call('route:clear');
+
+    return response()->json([
+        'success' => true,
+        'message' => Artisan::output(),
+    ]);
+});
+
+Route::get('/view-clear', function () {
+    Artisan::call('view:clear');
+
+    return response()->json([
+        'success' => true,
+        'message' => Artisan::output(),
+    ]);
+});
+
+Route::get('/optimize-clear', function () {
+    Artisan::call('optimize:clear');
+
+    return response()->json([
+        'success' => true,
+        'message' => Artisan::output(),
+    ]);
+});
+
+Route::get('/optimize', function () {
+    Artisan::call('optimize');
+
+    return response()->json([
+        'success' => true,
+        'message' => Artisan::output(),
+    ]);
+});
