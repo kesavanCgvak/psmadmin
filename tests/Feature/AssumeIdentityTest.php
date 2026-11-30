@@ -97,9 +97,16 @@ class AssumeIdentityTest extends TestCase
             ->assertSee('Assume Identity', false)
             ->assertSee('data-company-name="'.$company->name.'"', false)
             ->assertSee('assumeIdentityModal', false)
+            ->assertSee('Opening the support session. Please wait...', false)
+            ->assertSee('Support session opened successfully.', false)
+            ->assertSee('Unable to open the support session. Please try again.', false)
             ->assertSee('psm-support-ready', false)
             ->assertSee('assume-identity', false)
             ->assertSee('psm-support-grant', false)
+            ->assertSee('assume_handoff=', false)
+            ->assertDontSee('assumeIdentityDebug', false)
+            ->assertDontSee('Ready announcements', false)
+            ->assertDontSee('Last incoming origin', false)
             ->assertDontSee('access_token=', false);
 
         $this->actingAs($companyAdmin)
