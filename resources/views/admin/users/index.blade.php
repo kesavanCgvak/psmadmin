@@ -170,10 +170,9 @@
                         <p id="assumeIdentityPrompt" class="mb-2"></p>
                         <p class="text-muted mb-0">This starts a read-only support session. It cannot change the user's data. The marketplace opens in a separate window, and the support credential is not put in the address.</p>
                         <div id="assumeIdentityAlert" class="alert mt-3 mb-0" style="display: none;" role="alert"></div>
-                        <pre id="assumeIdentityDebug" class="small text-muted mt-3 mb-0" style="white-space: pre-wrap;"></pre>
                     </div>
                     <div class="modal-footer">
-                        <button type="button" class="btn btn-secondary" data-dismiss="modal">Cancel</button>
+                        <button type="button" class="btn btn-secondary" data-dismiss="modal" id="assumeIdentityClose">Close</button>
                         <button type="button" class="btn btn-primary" id="assumeIdentityConfirm">Start session</button>
                         <button type="button" class="btn btn-danger" id="assumeIdentityEnd" style="display: none;">End session</button>
                     </div>
@@ -837,13 +836,24 @@
             var assumeReadyNonce = null;
             var assumeHandoff = null;
             var assumeGrantPosts = 0;
+            var assumeState = 'idle';
+            var assumeTimeoutId = null;
+            var ASSUME_OPEN_TIMEOUT_MS = 25000;
 
             function clearAssumeGrant() {
                 assumeGrant = null;
             }
 
+            function clearAssumeTimeout() {
+                if (assumeTimeoutId !== null) {
+                    window.clearTimeout(assumeTimeoutId);
+                    assumeTimeoutId = null;
+                }
+            }
+
             function resetAssumeChannel() {
                 clearAssumeGrant();
+                clearAssumeTimeout();
                 assumeReadyNonce = null;
                 assumeReplyWindow = null;
                 assumeReplyOrigin = '';
@@ -899,31 +909,95 @@
                 return window.location.origin + '/admin/users';
             }
 
-            function renderAssumeDebug(note) {
-                var lines = [
-                    'Marketplace: ' + assumeIdentityUrl,
-                    'Expected popup origin: ' + assumeFrontendOrigin,
-                    'Reply origin: ' + (assumeReplyOrigin || '(none)'),
-                    'Return address: ' + assumeReturnUrl(),
-                    'Handoff: ' + (assumeHandoff || '(none)'),
-                    'Ready messages: ' + (assumeReadyNonce ? 'received' : 'none yet'),
-                    'Grant posts: ' + assumeGrantPosts,
-                    'Session: ' + (assumeSessionId || '(not started)')
-                ];
-                if (note) {
-                    lines.push(note);
+            function logAssumeDebug(note, extra) {
+                if (!window.console || typeof window.console.debug !== 'function') {
+                    return;
                 }
-                $('#assumeIdentityDebug').text(lines.join('\n'));
+                var details = {
+                    marketplace: assumeIdentityUrl,
+                    expectedOrigin: assumeFrontendOrigin,
+                    replyOrigin: assumeReplyOrigin || null,
+                    handoff: assumeHandoff ? '[set]' : null,
+                    ready: !!assumeReadyNonce,
+                    grantPosts: assumeGrantPosts,
+                    session: assumeSessionId || null,
+                    state: assumeState
+                };
+                if (extra && typeof extra === 'object') {
+                    Object.keys(extra).forEach(function (key) {
+                        details[key] = extra[key];
+                    });
+                }
+                window.console.debug('[Assume Identity]', note, details);
+            }
+
+            function showAssumeStatus(kind, text) {
+                var alert = $('#assumeIdentityAlert');
+                alert
+                    .removeClass('alert-success alert-danger alert-info')
+                    .addClass(kind === 'success' ? 'alert-success' : (kind === 'error' ? 'alert-danger' : 'alert-info'))
+                    .text(text)
+                    .show();
+            }
+
+            function markAssumeOpening() {
+                assumeState = 'opening';
+                showAssumeStatus('info', 'Opening the support session. Please wait...');
+                $('#assumeIdentityConfirm').prop('disabled', true);
+                clearAssumeTimeout();
+                assumeTimeoutId = window.setTimeout(function () {
+                    if (assumeState !== 'opening') {
+                        return;
+                    }
+                    assumeState = 'failed';
+                    logAssumeDebug('Timed out waiting for the marketplace handshake.');
+                    showAssumeStatus('error', 'Unable to open the support session. Please try again.');
+                    $('#assumeIdentityConfirm').show().prop('disabled', false);
+                    if (assumeSessionId) {
+                        $('#assumeIdentityEnd').show().prop('disabled', false);
+                    }
+                }, ASSUME_OPEN_TIMEOUT_MS);
+            }
+
+            function markAssumeSuccess() {
+                if (assumeState === 'success') {
+                    return;
+                }
+                assumeState = 'success';
+                clearAssumeTimeout();
+                showAssumeStatus('success', 'Support session opened successfully.');
+                $('#assumeIdentityConfirm').hide().prop('disabled', false);
+                if (assumeSessionId) {
+                    $('#assumeIdentityEnd').show().prop('disabled', false);
+                }
+            }
+
+            function markAssumeFailure(note, closePopup) {
+                if (assumeState === 'success') {
+                    logAssumeDebug('Ignored a late failure after success.', { note: note });
+                    return;
+                }
+                assumeState = 'failed';
+                clearAssumeTimeout();
+                logAssumeDebug(note || 'Support session failed to open.');
+                showAssumeStatus('error', 'Unable to open the support session. Please try again.');
+                $('#assumeIdentityConfirm').show().prop('disabled', false);
+                if (closePopup) {
+                    closeAssumeWindow();
+                }
+                if (assumeSessionId) {
+                    $('#assumeIdentityEnd').show().prop('disabled', false);
+                }
             }
 
             function deliverGrant() {
                 if (!assumeReplyWindow || !assumeReplyOrigin || assumeReplyOrigin === '*' || !assumeReadyNonce || !assumeGrant || typeof assumeGrant.token !== 'string') {
-                    return;
+                    return false;
                 }
                 var sessionId = Number(assumeGrant.sessionId);
                 if (!Number.isInteger(sessionId) || sessionId < 1) {
-                    renderAssumeDebug('Failure: invalid-grant. Session id from the server was not usable.');
-                    return;
+                    markAssumeFailure('Failure: invalid-grant. Session id from the server was not usable.', false);
+                    return false;
                 }
                 try {
                     assumeReplyWindow.postMessage({
@@ -935,18 +1009,20 @@
                         return_url: assumeReturnUrl()
                     }, assumeReplyOrigin);
                 } catch (e) {
-                    renderAssumeDebug('Failure: window-unreachable. The support credential could not be posted to the marketplace window.');
-                    return;
+                    markAssumeFailure('Failure: window-unreachable. The support credential could not be posted.', false);
+                    return false;
                 }
                 assumeGrantPosts += 1;
-                renderAssumeDebug('Grant posted to the marketplace window.');
+                logAssumeDebug('Grant posted to the marketplace window.');
+                markAssumeSuccess();
+                return true;
             }
 
             window.addEventListener('message', function (event) {
                 var data = event.data || {};
                 if (data.type !== 'psm-support-ready' || typeof data.nonce !== 'string') return;
                 if (!sameFrontendHost(event.origin)) {
-                    renderAssumeDebug('Failure: origin-mismatch. Ready message came from ' + event.origin + ', expected ' + assumeFrontendOrigin + '.');
+                    logAssumeDebug('Failure: origin-mismatch.', { origin: event.origin });
                     return;
                 }
                 if (!event.source || !assumeHandoff) {
@@ -961,19 +1037,20 @@
                 }
                 if (echoed) {
                     if (echoed !== assumeHandoff) {
-                        renderAssumeDebug('Ignored a ready message for a previous support window.');
+                        logAssumeDebug('Ignored a ready message for a previous support window.');
                         return;
                     }
                 } else if (!fromOpenedWindow) {
-                    renderAssumeDebug('Ignored a ready message that did not match this support window.');
+                    logAssumeDebug('Ignored a ready message that did not match this support window.');
                     return;
                 }
                 assumeReplyWindow = event.source;
                 assumeReplyOrigin = event.origin;
                 assumeReadyNonce = data.nonce;
-                deliverGrant();
-                if (!assumeGrant) {
-                    renderAssumeDebug('Marketplace is ready. Waiting for the support session response.');
+                if (assumeGrant) {
+                    deliverGrant();
+                } else {
+                    logAssumeDebug('Marketplace is ready. Waiting for the support session response.');
                 }
             });
 
@@ -981,10 +1058,12 @@
                 var button = $(this);
                 assumeUrl = button.attr('data-url');
                 assumeSessionId = null;
+                assumeState = 'idle';
+                clearAssumeTimeout();
                 var name = button.attr('data-user-name') || 'this user';
                 var company = button.attr('data-company-name') || 'No company on file';
                 $('#assumeIdentityPrompt').text('Start a read-only support session as ' + name + ' (' + company + ')?');
-                $('#assumeIdentityAlert').hide().removeClass('alert-success alert-danger').text('');
+                $('#assumeIdentityAlert').hide().removeClass('alert-success alert-danger alert-info').text('');
                 $('#assumeIdentityConfirm').show().prop('disabled', false);
                 $('#assumeIdentityEnd').hide().prop('disabled', false);
                 $('#assumeIdentityModal').modal('show');
@@ -995,32 +1074,23 @@
                     return;
                 }
                 if (!assumeFrontendOrigin) {
-                    $('#assumeIdentityAlert')
-                        .removeClass('alert-success')
-                        .addClass('alert-danger')
-                        .text('The marketplace address is not configured.')
-                        .show();
+                    markAssumeFailure('The marketplace address is not configured.', false);
                     return;
                 }
                 var target = freshAssumeIdentityUrl();
                 closeAssumeWindow();
                 resetAssumeChannel();
                 assumeHandoff = target.handoff;
+                markAssumeOpening();
                 var popup = window.open(target.url, target.name);
                 if (!popup) {
                     assumeHandoff = null;
-                    renderAssumeDebug('Failure: window-creation. The browser blocked the marketplace window.');
-                    $('#assumeIdentityAlert')
-                        .removeClass('alert-success')
-                        .addClass('alert-danger')
-                        .text('Allow popups for this site, then start the session again.')
-                        .show();
+                    markAssumeFailure('Failure: window-creation. The browser blocked the marketplace window.', false);
                     return;
                 }
                 assumeWindow = popup;
-                renderAssumeDebug('Waiting for the marketplace page.');
+                logAssumeDebug('Waiting for the marketplace page.');
                 var button = $(this);
-                button.prop('disabled', true);
                 $.ajax({
                     url: assumeUrl,
                     method: 'POST',
@@ -1030,38 +1100,24 @@
                     },
                     data: { _token: assumeCsrf },
                     success: function (response) {
-                        var assumed = response.data && response.data.assumed_user ? response.data.assumed_user : {};
-                        var when = response.data && response.data.expires_at ? response.data.expires_at : '';
                         var token = response.data ? response.data.access_token : null;
                         assumeSessionId = response.data ? response.data.session_id : null;
                         if (typeof token === 'string' && assumeSessionId) {
                             assumeGrant = { token: token, sessionId: assumeSessionId };
-                            deliverGrant();
-                        } else {
-                            renderAssumeDebug('The server response did not include a session credential.');
+                            if (assumeReadyNonce) {
+                                deliverGrant();
+                            } else {
+                                logAssumeDebug('Session created. Waiting for the marketplace ready message.');
+                                showAssumeStatus('info', 'Opening the support session. Please wait...');
+                            }
+                            return;
                         }
-                        $('#assumeIdentityAlert')
-                            .removeClass('alert-danger')
-                            .addClass('alert-success')
-                            .text('Read-only support session started for ' + (assumed.name || 'the user') + ' at ' + (assumed.company || 'their company') + '. It expires at ' + when + '. The marketplace window is opening.')
-                            .show();
-                        button.hide();
-                        if (assumeSessionId) {
-                            $('#assumeIdentityEnd').show();
-                        }
+                        markAssumeFailure('The server response did not include a session credential.', true);
+                        button.prop('disabled', false);
                     },
-                    error: function (xhr) {
+                    error: function () {
                         resetAssumeChannel();
-                        closeAssumeWindow();
-                        var message = 'Unable to start the support session.';
-                        if (xhr.responseJSON && xhr.responseJSON.message) {
-                            message = xhr.responseJSON.message;
-                        }
-                        $('#assumeIdentityAlert')
-                            .removeClass('alert-success')
-                            .addClass('alert-danger')
-                            .text(message)
-                            .show();
+                        markAssumeFailure('Unable to start the support session.', true);
                         button.prop('disabled', false);
                     }
                 });
@@ -1083,29 +1139,20 @@
                     data: { _token: assumeCsrf },
                     success: function () {
                         clearAssumeGrant();
+                        clearAssumeTimeout();
                         assumeSessionId = null;
                         assumeReadyNonce = null;
                         assumeReplyWindow = null;
                         assumeReplyOrigin = '';
                         assumeHandoff = null;
+                        assumeState = 'idle';
                         closeAssumeWindow();
-                        $('#assumeIdentityAlert')
-                            .removeClass('alert-danger')
-                            .addClass('alert-success')
-                            .text('Support session ended. Your administrator sign-in is unchanged.')
-                            .show();
+                        showAssumeStatus('success', 'Support session ended.');
                         button.hide();
+                        $('#assumeIdentityConfirm').show().prop('disabled', false);
                     },
-                    error: function (xhr) {
-                        var message = 'Unable to end the support session.';
-                        if (xhr.responseJSON && xhr.responseJSON.message) {
-                            message = xhr.responseJSON.message;
-                        }
-                        $('#assumeIdentityAlert')
-                            .removeClass('alert-success')
-                            .addClass('alert-danger')
-                            .text(message)
-                            .show();
+                    error: function () {
+                        showAssumeStatus('error', 'Unable to end the support session. Please try again.');
                         button.prop('disabled', false);
                     }
                 });
