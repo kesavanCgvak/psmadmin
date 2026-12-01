@@ -560,7 +560,7 @@ class ProductController extends Controller
         // Relation checks before deletion
         if ($product->equipments()->exists()) {
             return redirect()->route('admin.products.index')
-                ->with('error', 'Cannot delete — this product is linked to equipment.');
+                ->with('error', 'Cannot delete — this product is linked to Company Inventory.');
         }
         if ($product->rentalJobProducts()->exists()) {
             return redirect()->route('admin.products.index')
@@ -731,7 +731,7 @@ class ProductController extends Controller
         $result = $service->deleteWithChecks($products->all(), [
             function (Product $product) {
                 if ($product->equipments()->exists()) {
-                    return 'Cannot delete — this product is linked to equipment.';
+                    return 'Cannot delete — this product is linked to Company Inventory.';
                 }
                 if ($product->rentalJobProducts()->exists()) {
                     return 'Cannot delete — this product is used in rental jobs.';
