@@ -144,6 +144,12 @@ class SyncUserToHubSpot implements ShouldQueue
             $properties[$configProps['user_type']] = $userType;
         }
 
+        $legalBasisProperty = Config::get('hubspot.legal_basis.property', 'hs_legal_basis');
+        $legalBasisValue = Config::get('hubspot.legal_basis.value');
+        if (!empty($legalBasisProperty) && !empty($legalBasisValue)) {
+            $properties[$legalBasisProperty] = $legalBasisValue;
+        }
+
         Log::info('HubSpot contact creation payload prepared.', array_merge($context, [
             'payload' => ['properties' => $properties],
         ]));

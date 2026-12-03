@@ -38,5 +38,20 @@ return [
         // Optional custom "Full Name" property, if you have one in HubSpot
         'full_name' => env('HUBSPOT_PROP_FULL_NAME', 'fullname'),
     ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Legal basis for processing contact data
+    |--------------------------------------------------------------------------
+    |
+    | UI label: Legitimate interest - Customer
+    | API value HubSpot accepts for that option: Legitimate interest – existing customer
+    | (en dash). Sending the screen label is rejected.
+    |
+    */
+    'legal_basis' => [
+        'property' => env('HUBSPOT_PROP_LEGAL_BASIS', 'hs_legal_basis'),
+        'value' => env('HUBSPOT_LEGAL_BASIS', 'Legitimate interest – existing customer'),
+    ],
 ];
 
