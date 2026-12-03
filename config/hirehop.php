@@ -21,17 +21,69 @@ return [
     */
     'stock_list_path' => '/modules/stock/asset_assign_list.php',
 
+    /*
+    | Confirmed HireHop API Documentation endpoints used by rental-job sync.
+    | https://www.hirehop.com/api_documentation/
+    */
+    /*
+    | Legacy contacts list (EMAIL/COMPANY filters). Prefer name_autocomplete for
+    | matching; list remains available for compatibility.
+    */
+    'contacts_list_path' => '/modules/contacts/list.php',
+
+    'contacts_save_path' => '/modules/contacts/save.php',
+
+    /*
+    | Verified contact autocomplete used for rental-job customer matching.
+    | Response is a JSON array of {ID, NAME, COMPANY, CLIENT_ID, EMAIL, ADDRESS}.
+    */
+    'contacts_autocomplete_path' => '/modules/contacts/name_autocomplete.php',
+
+    /*
+    | Verified contact creation for rental-job sync. Response uses lowercase id.
+    */
+    'job_save_contact_path' => '/php_functions/job_save_contact.php',
+
+    'job_save_path' => '/php_functions/job_save.php',
+
+    /*
+    | Creates/updates a job and can add hire/sales/labour items in one call.
+    | Hire stock keys use prefix "b" + stock id (documented on save_job.php).
+    | Rental-job sync keeps two-step create (job_save) + items (save_job) until
+    | combined create+items retry/partial-failure behaviour is verified.
+    */
+    'save_job_path' => '/api/save_job.php',
+
+    /*
+    | Seconds after which a processing lock without a HireHop job ID is treated
+    | as stale and may be reclaimed by a new attempt.
+    */
+    'processing_lock_seconds' => (int) env('HIREHOP_PROCESSING_LOCK_SECONDS', 300),
+
     'list_rows_default' => 20,
 
     'list_rows_min' => 20,
 
     'list_rows_max' => 200,
 
+    'contacts_list_rows' => 25,
+
     'list_cache_seconds' => (int) env('HIREHOP_LIST_CACHE_SECONDS', 60),
 
     /*
     | One retry for an idempotent product read after HTTP 429 or HireHop error
-    | 327. Import writes are not retried. 5000 matches HireHop's loop guidance.
+    | 327. Import writes / job writes are not retried. 5000 matches HireHop's
+    | loop guidance.
     */
     'retry_delay_ms' => (int) env('HIREHOP_RETRY_DELAY_MS', 5000),
+
+    'log_response_preview_max' => (int) env('HIREHOP_LOG_RESPONSE_PREVIEW_MAX', 8000),
+
+    /*
+    | Client-side guardrails matching HireHop's documented 60/min and 3/sec limits.
+    | Tests may raise these to exercise multi-call flows without artificial 429s.
+    */
+    'max_requests_per_minute' => (int) env('HIREHOP_MAX_REQUESTS_PER_MINUTE', 60),
+
+    'max_requests_per_second' => (int) env('HIREHOP_MAX_REQUESTS_PER_SECOND', 3),
 ];

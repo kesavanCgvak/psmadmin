@@ -31,6 +31,8 @@ class RentalJob extends Model
         'rentman_project_request_id',
         'rentman_project_request_displayname',
         'rentman_sync_status',
+        'hirehop_job_id',
+        'hirehop_sync_status',
         'cancelled_by',
         'notes',
     ];

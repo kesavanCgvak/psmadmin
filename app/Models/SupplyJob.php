@@ -23,6 +23,14 @@ class SupplyJob extends Model
         'rentman_project_request_id',
         'rentman_project_request_displayname',
         'rentman_sync_status',
+        'hirehop_job_id',
+        'hirehop_client_id',
+        'hirehop_sync_status',
+        'hirehop_sync_error',
+        'hirehop_last_sync_attempt_at',
+        'hirehop_synced_at',
+        'hirehop_products_synced',
+        'hirehop_products_missing',
         'is_similar_request',
         'quote_price',
         'notes',
@@ -44,6 +52,10 @@ class SupplyJob extends Model
         'delivery_date' => 'date',
         'return_date' => 'date',
         'unpacking_date' => 'date',
+        'hirehop_last_sync_attempt_at' => 'datetime',
+        'hirehop_synced_at' => 'datetime',
+        'hirehop_products_synced' => 'array',
+        'hirehop_products_missing' => 'array',
     ];
 
     public function rentalJob()
