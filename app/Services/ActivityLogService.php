@@ -400,7 +400,7 @@ class ActivityLogService
             return true;
         }
 
-        foreach (['password', 'api_key', 'secret', 'access_token', 'refresh_token', 'token'] as $needle) {
+        foreach (['password', 'api_key', 'secret', 'access_token', 'refresh_token', 'token', 'integration_key'] as $needle) {
             if (str_contains($normalized, $needle)) {
                 return true;
             }

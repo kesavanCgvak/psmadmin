@@ -6,7 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
- * Maps a rental request (rental_jobs) to a Flex quote and/or Rentman project request per provider.
+ * Maps a rental request (rental_jobs) to Flex / Rentman / HireHop sync identifiers per provider.
  */
 class RentalRequestProviderQuote extends Model
 {
@@ -20,6 +20,8 @@ class RentalRequestProviderQuote extends Model
         'flex_quote_number',
         'rentman_project_request_id',
         'rentman_project_request_displayname',
+        'hirehop_job_id',
+        'hirehop_client_id',
         'status',
     ];
 

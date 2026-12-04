@@ -63,9 +63,9 @@
                                 <span class="text-muted">N/A</span>
                             @endif
                         </dd>
-                        <dt class="col-sm-4">Equipment Count</dt>
+                        <dt class="col-sm-4">Total Companies</dt>
                         <dd class="col-sm-8">
-                            <span class="badge badge-danger">{{ $product->equipments->count() }}</span>
+                            <span class="badge badge-danger">{{ $totalCompanies }}</span>
                         </dd>
 
                         @if($product->height !== null || $product->width !== null || $product->length !== null)
@@ -202,26 +202,49 @@
                 'emptyMessage' => 'No master images yet. Upload here or import via Flex/Rentman.',
             ])
 
-            @if($product->equipments->count() > 0)
-                <div class="card">
-                    <div class="card-header">
-                        <h3 class="card-title">Equipment Using This Product</h3>
-                    </div>
-                    <div class="card-body" style="max-height: 300px; overflow-y: auto;">
-                        <ul class="list-group">
-                            @foreach($product->equipments as $equipment)
-                                <li class="list-group-item">
-                                    <strong>Qty: {{ $equipment->quantity }}</strong> -
-                                    Rental Price: ${{ number_format($equipment->rental_price, 2) }}
-                                    @if($equipment->company)
-                                        <br><small class="text-muted">Company: {{ $equipment->company->name }}</small>
-                                    @endif
-                                </li>
-                            @endforeach
-                        </ul>
-                    </div>
+            <div class="card card-outline card-secondary">
+                <div class="card-header">
+                    <h3 class="card-title">Equipment Ownership</h3>
                 </div>
-            @endif
+                <div class="card-body">
+                    <h5 class="mb-3">Ownership Summary</h5>
+                    <dl class="row mb-4">
+                        <dt class="col-sm-6">Total Companies</dt>
+                        <dd class="col-sm-6">
+                            <span class="badge badge-info">{{ $totalCompanies }}</span>
+                        </dd>
+
+                        <dt class="col-sm-6">Total Equipment Quantity</dt>
+                        <dd class="col-sm-6">
+                            <span class="badge badge-primary">{{ $totalEquipmentQuantity }}</span>
+                        </dd>
+                    </dl>
+
+                    <h5 class="mb-3">Companies Owning This Equipment</h5>
+                    @if($owningCompanies->isEmpty())
+                        <p class="text-muted mb-0">No companies currently own this equipment.</p>
+                    @else
+                        <div class="table-responsive" style="max-height: 300px; overflow-y: auto;">
+                            <table class="table table-bordered table-striped table-sm mb-0">
+                                <thead>
+                                    <tr>
+                                        <th>Company Name</th>
+                                        <th class="text-right" style="width: 160px;">Equipment Quantity</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach($owningCompanies as $owningCompany)
+                                        <tr>
+                                            <td>{{ $owningCompany->name }}</td>
+                                            <td class="text-right">{{ $owningCompany->quantity }}</td>
+                                        </tr>
+                                    @endforeach
+                                </tbody>
+                            </table>
+                        </div>
+                    @endif
+                </div>
+            </div>
         </div>
     </div>
 @stop

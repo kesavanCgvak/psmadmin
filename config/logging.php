@@ -105,6 +105,16 @@ return [
             'replace_placeholders' => true,
         ],
 
+        /*
+         * HireHop rental job sync (always check storage/logs/hirehop-integration.log)
+         */
+        'hirehop' => [
+            'driver' => 'single',
+            'path' => storage_path('logs/hirehop-integration.log'),
+            'level' => env('HIREHOP_LOG_LEVEL', env('LOG_LEVEL', 'debug')),
+            'replace_placeholders' => true,
+        ],
+
         'daily' => [
             'driver' => 'daily',
             'path' => storage_path('logs/laravel.log'),

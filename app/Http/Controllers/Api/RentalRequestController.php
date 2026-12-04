@@ -13,9 +13,11 @@ use App\Models\RentalJobComment;
 use App\Models\JobOffer;
 use App\Models\Equipment;
 use App\Jobs\CreateFlexQuoteFromRentalRequestJob;
+use App\Jobs\CreateHireHopJobFromRentalRequestJob;
 use App\Jobs\CreateHireTrackCsvFromRentalRequestJob;
 use App\Jobs\CreateRentmanProjectRequestFromRentalRequestJob;
 use App\Support\FlexIntegrationDebugLog;
+use App\Support\HireHopIntegrationDebugLog;
 use App\Support\HireTrackIntegrationDebugLog;
 use App\Support\RentmanIntegrationDebugLog;
 use App\Support\RentalShippingMethods;
@@ -322,6 +324,17 @@ class RentalRequestController extends Controller
                         CreateHireTrackCsvFromRentalRequestJob::dispatch($rentalJob->id);
                     } catch (\Throwable $e) {
                         HireTrackIntegrationDebugLog::error($rentalJob->id, null, 'HIRETRACK_CSV_JOB', 'AFTER_COMMIT_FAILED', [
+                            'error' => $e->getMessage(),
+                        ]);
+                    }
+
+                    try {
+                        HireHopIntegrationDebugLog::info($rentalJob->id, null, 'HIREHOP_JOB', 'AFTER_COMMIT_RUN', [
+                            'note' => 'Runs synchronously (not queued)',
+                        ]);
+                        CreateHireHopJobFromRentalRequestJob::dispatch($rentalJob->id);
+                    } catch (\Throwable $e) {
+                        HireHopIntegrationDebugLog::error($rentalJob->id, null, 'HIREHOP_JOB', 'AFTER_COMMIT_FAILED', [
                             'error' => $e->getMessage(),
                         ]);
                     }

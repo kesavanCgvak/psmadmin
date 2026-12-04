@@ -472,13 +472,38 @@ class ProductController extends Controller
             'category',
             'subCategory',
             'brand',
-            'equipments',
+            'equipments.company:id,name',
             'linearUnit',
             'weightUnit',
             'masterImages' => fn ($q) => $q->orderBy('sort_order')->orderBy('id'),
         ]);
 
-        return view('admin.products.products.show', compact('product'));
+        // Soft-deleted company_inventory rows are excluded by Equipment SoftDeletes.
+        // Marketplace visibility flags are intentionally not applied for admin.
+        $owningCompanies = $product->equipments
+            ->filter(fn ($equipment) => $equipment->company_id !== null)
+            ->groupBy('company_id')
+            ->map(function ($rows) {
+                $first = $rows->first();
+
+                return (object) [
+                    'company_id' => $first->company_id,
+                    'name' => $first->company?->name ?? 'Unknown Company',
+                    'quantity' => (int) $rows->sum('quantity'),
+                ];
+            })
+            ->sortBy(fn ($company) => mb_strtolower($company->name))
+            ->values();
+
+        $totalCompanies = $owningCompanies->count();
+        $totalEquipmentQuantity = (int) $owningCompanies->sum('quantity');
+
+        return view('admin.products.products.show', compact(
+            'product',
+            'owningCompanies',
+            'totalCompanies',
+            'totalEquipmentQuantity'
+        ));
     }
 
     /**
@@ -560,7 +585,7 @@ class ProductController extends Controller
         // Relation checks before deletion
         if ($product->equipments()->exists()) {
             return redirect()->route('admin.products.index')
-                ->with('error', 'Cannot delete — this product is linked to equipment.');
+                ->with('error', 'Cannot delete — this product is linked to Company Inventory.');
         }
         if ($product->rentalJobProducts()->exists()) {
             return redirect()->route('admin.products.index')
@@ -731,7 +756,7 @@ class ProductController extends Controller
         $result = $service->deleteWithChecks($products->all(), [
             function (Product $product) {
                 if ($product->equipments()->exists()) {
-                    return 'Cannot delete — this product is linked to equipment.';
+                    return 'Cannot delete — this product is linked to Company Inventory.';
                 }
                 if ($product->rentalJobProducts()->exists()) {
                     return 'Cannot delete — this product is used in rental jobs.';

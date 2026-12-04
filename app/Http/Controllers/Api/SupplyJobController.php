@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Jobs\CreateHireHopJobFromRentalRequestJob;
+use App\Services\HireHopIntegrationService;
 use Illuminate\Http\Request;
 use App\Models\SupplyJob;
 use App\Models\RentalJob;
@@ -69,7 +71,20 @@ class SupplyJobController extends Controller
                 'products.product:id,model,brand_id',
                 'products.product.brand:id,name'
             ])
-                ->select(['id', 'rental_job_id', 'provider_id', 'status', 'created_at'])
+                ->select([
+                    'id',
+                    'rental_job_id',
+                    'provider_id',
+                    'status',
+                    'created_at',
+                    'hirehop_job_id',
+                    'hirehop_sync_status',
+                    'hirehop_sync_error',
+                    'hirehop_last_sync_attempt_at',
+                    'hirehop_synced_at',
+                    'hirehop_products_synced',
+                    'hirehop_products_missing',
+                ])
                 ->where('provider_id', $companyId)
                 ->orderBy('created_at', 'desc'); // newest first
 
@@ -150,6 +165,9 @@ class SupplyJobController extends Controller
                     ];
                 } else {
                     $row['renter_rating'] = null;
+                }
+                foreach ($this->hireHopSyncPayload($job) as $key => $value) {
+                    $row[$key] = $value;
                 }
                 return $row;
             })->values();
@@ -411,6 +429,10 @@ class SupplyJobController extends Controller
                 $data['renter_rating'] = null;
             }
 
+            foreach ($this->hireHopSyncPayload($supplyJob) as $key => $value) {
+                $data[$key] = $value;
+            }
+
             return response()->json([
                 'success' => true,
                 'data' => $data,
@@ -434,6 +456,175 @@ class SupplyJobController extends Controller
                 'error' => config('app.debug') ? $e->getMessage() : 'Internal Server Error'
             ], 500);
         }
+    }
+
+    /**
+     * Retry HireHop synchronization for a provider supply job.
+     * POST /api/supply-jobs/{id}/hirehop-sync/retry?company_id=
+     */
+    public function retryHireHopSync(Request $request, int $id)
+    {
+        $user = Auth::user();
+
+        $request->validate([
+            'company_id' => 'required|integer|exists:companies,id',
+        ]);
+
+        $companyId = (int) $request->input('company_id');
+
+        if ((int) $user->company_id !== $companyId && !$user->is_admin) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Unauthorized: you do not belong to this company.',
+            ], 403);
+        }
+
+        try {
+            $supplyJob = SupplyJob::query()
+                ->whereKey($id)
+                ->where('provider_id', $companyId)
+                ->firstOrFail();
+
+            if (!HireHopIntegrationService::checkCompanyIntegration($companyId)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'HireHop integration is not configured for this company.',
+                ], 422);
+            }
+
+            if (HireHopIntegrationService::isUncertainJobCreation(
+                $supplyJob->hirehop_sync_status,
+                $supplyJob->hirehop_job_id ? (string) $supplyJob->hirehop_job_id : null,
+            )) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'HireHop job creation is uncertain. Investigate in HireHop before creating another job.',
+                    'data' => $this->hireHopSyncPayload($supplyJob),
+                ], 422);
+            }
+
+            $jobId = $supplyJob->hirehop_job_id ? (string) $supplyJob->hirehop_job_id : null;
+            if (!HireHopIntegrationService::canRetrySync(
+                $supplyJob->hirehop_sync_status,
+                $jobId,
+                $supplyJob->hirehop_last_sync_attempt_at,
+            )) {
+                $inProgress = $supplyJob->hirehop_sync_status === HireHopIntegrationService::SYNC_PROCESSING
+                    && empty($jobId);
+
+                return response()->json([
+                    'success' => false,
+                    'message' => $inProgress
+                        ? 'HireHop synchronization is already in progress.'
+                        : 'HireHop synchronization cannot be retried in its current state.',
+                    'data' => $this->hireHopSyncPayload($supplyJob),
+                ], $inProgress ? 409 : 422);
+            }
+
+            // Retry only this provider supply job — never re-run sibling providers.
+            CreateHireHopJobFromRentalRequestJob::dispatch(
+                (int) $supplyJob->rental_job_id,
+                (int) $supplyJob->id,
+            );
+
+            $supplyJob->refresh();
+
+            return response()->json([
+                'success' => true,
+                'message' => 'HireHop synchronization retry completed.',
+                'data' => $this->hireHopSyncPayload($supplyJob),
+            ]);
+        } catch (\Illuminate\Database\Eloquent\ModelNotFoundException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Supply job not found.',
+            ], 404);
+        } catch (\Throwable $e) {
+            Log::error('HireHop sync retry failed', [
+                'supply_job_id' => $id,
+                'company_id' => $companyId,
+                'user_id' => $user->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Failed to retry HireHop synchronization',
+                'error' => config('app.debug') ? $e->getMessage() : 'Internal Server Error',
+            ], 500);
+        }
+    }
+
+    /**
+     * Provider-facing HireHop sync fields (no credentials).
+     *
+     * @return array<string, mixed>
+     */
+    private function hireHopSyncPayload(SupplyJob $supplyJob): array
+    {
+        if ($supplyJob->hirehop_sync_status === null || $supplyJob->hirehop_sync_status === '') {
+            return [];
+        }
+
+        $mapProductRows = static function (?array $rows): array {
+            if (!is_array($rows)) {
+                return [];
+            }
+
+            $mapped = array_map(static function ($row) {
+                if (!is_array($row)) {
+                    return null;
+                }
+
+                return [
+                    'product_id' => isset($row['product_id']) ? (int) $row['product_id'] : null,
+                    'name' => isset($row['name']) ? (string) $row['name'] : null,
+                    'quantity' => isset($row['quantity']) ? (int) $row['quantity'] : null,
+                    'hirehop_stock_id' => isset($row['hirehop_stock_id'])
+                        ? (string) $row['hirehop_stock_id']
+                        : null,
+                    'reason' => isset($row['reason']) ? (string) $row['reason'] : null,
+                ];
+            }, $rows);
+
+            return array_values(array_filter($mapped));
+        };
+
+        $syncedProducts = $mapProductRows(
+            is_array($supplyJob->hirehop_products_synced) ? $supplyJob->hirehop_products_synced : null
+        );
+        $missingProducts = $mapProductRows(
+            is_array($supplyJob->hirehop_products_missing) ? $supplyJob->hirehop_products_missing : null
+        );
+
+        $jobId = $supplyJob->hirehop_job_id !== null && $supplyJob->hirehop_job_id !== ''
+            ? (string) $supplyJob->hirehop_job_id
+            : null;
+        $status = (string) $supplyJob->hirehop_sync_status;
+
+        return [
+            'hirehop_sync_status' => $status,
+            'hirehop_job_id' => $jobId,
+            'hirehop_sync_error' => $supplyJob->hirehop_sync_error !== null && $supplyJob->hirehop_sync_error !== ''
+                ? (string) $supplyJob->hirehop_sync_error
+                : null,
+            'hirehop_last_sync_attempt_at' => $supplyJob->hirehop_last_sync_attempt_at
+                ? $supplyJob->hirehop_last_sync_attempt_at->toIso8601String()
+                : null,
+            'hirehop_synced_at' => $supplyJob->hirehop_synced_at
+                ? $supplyJob->hirehop_synced_at->toIso8601String()
+                : null,
+            'hirehop_products_synced' => $syncedProducts,
+            'hirehop_products_synced_count' => count($syncedProducts),
+            'hirehop_products_missing' => $missingProducts,
+            'hirehop_products_missing_count' => count($missingProducts),
+            'hirehop_job_creation_uncertain' => HireHopIntegrationService::isUncertainJobCreation($status, $jobId),
+            'hirehop_retry_available' => HireHopIntegrationService::canRetrySync(
+                $status,
+                $jobId,
+                $supplyJob->hirehop_last_sync_attempt_at,
+            ),
+        ];
     }
 
     /**

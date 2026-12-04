@@ -484,7 +484,7 @@ class RentmanEquipmentController extends Controller
                 'sub_category_id' => null,
                 'brand_id' => $brandId,
                 'model' => $model,
-                'psm_code' => PsmCodeGenerator::generateNext(),
+                'psm_code' => PsmCodeGenerator::next(),
                 'is_verified' => 0,
                 'height' => $row->height,
                 'width' => $row->width,

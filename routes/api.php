@@ -417,6 +417,7 @@ Route::group(['middleware' => ['jwt.verify']], function () {
 Route::middleware(['jwt.verify'])->group(function () {
     Route::get('/supply-jobs', [SupplyJobController::class, 'index']); // ?company_id=123
     Route::get('/supply-jobs/{id}', [SupplyJobController::class, 'show']); // ?company_id=123
+    Route::post('/supply-jobs/{id}/hirehop-sync/retry', [SupplyJobController::class, 'retryHireHopSync']);
     Route::post('/supply-jobs/{supply_job_id}/cancel', [SupplyJobController::class, 'cancelSupplyJob']);
     Route::post('/supply-jobs/{id}/complete', [SupplyJobController::class, 'complete']);
     Route::post('/supply-jobs/{id}/rate', [SupplyJobController::class, 'rate']);
