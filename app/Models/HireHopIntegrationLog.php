@@ -27,6 +27,12 @@ class HireHopIntegrationLog extends Model
 
     public const ACTION_PRODUCT_NOT_MAPPED = 'PRODUCT_NOT_MAPPED';
 
+    public const ACTION_CREATE_STOCK = 'CREATE_STOCK';
+
+    public const ACTION_CREATE_NOTE_PRIVATE_MESSAGE = 'CREATE_NOTE_PRIVATE_MESSAGE';
+
+    public const ACTION_CREATE_NOTE_OFFER_REQUIREMENTS = 'CREATE_NOTE_OFFER_REQUIREMENTS';
+
     public const ACTION_API_ERROR = 'API_ERROR';
 
     public $timestamps = false;

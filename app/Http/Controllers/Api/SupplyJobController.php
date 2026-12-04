@@ -521,7 +521,11 @@ class SupplyJobController extends Controller
                 ], $inProgress ? 409 : 422);
             }
 
-            CreateHireHopJobFromRentalRequestJob::dispatch((int) $supplyJob->rental_job_id);
+            // Retry only this provider supply job — never re-run sibling providers.
+            CreateHireHopJobFromRentalRequestJob::dispatch(
+                (int) $supplyJob->rental_job_id,
+                (int) $supplyJob->id,
+            );
 
             $supplyJob->refresh();
 

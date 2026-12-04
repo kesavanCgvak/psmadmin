@@ -40,6 +40,7 @@ class HireHopService
         2 => 'User not authorized to perform task.',
         3 => 'Missing parameters',
         9 => 'You are not logged in. Please login again.',
+        321 => 'Note field empty',
     ];
 
     private string $token;
@@ -47,6 +48,8 @@ class HireHopService
     private string $baseUrl;
 
     private string $listPath;
+
+    private string $stockSavePath;
 
     private string $contactsListPath;
 
@@ -57,6 +60,10 @@ class HireHopService
     private string $jobSaveContactPath;
 
     private string $jobSavePath;
+
+    private string $notesSavePath;
+
+    private int $notesJobType;
 
     private string $saveJobPath;
 
@@ -96,6 +103,9 @@ class HireHopService
         $this->listPath = $this->normalizePath(
             (string) config('hirehop.stock_list_path', '/modules/stock/asset_assign_list.php')
         );
+        $this->stockSavePath = $this->normalizePath(
+            (string) config('hirehop.stock_save_path', '/modules/stock/save.php')
+        );
         $this->contactsListPath = $this->normalizePath(
             (string) config('hirehop.contacts_list_path', '/modules/contacts/list.php')
         );
@@ -111,6 +121,10 @@ class HireHopService
         $this->jobSavePath = $this->normalizePath(
             (string) config('hirehop.job_save_path', '/php_functions/job_save.php')
         );
+        $this->notesSavePath = $this->normalizePath(
+            (string) config('hirehop.notes_save_path', '/php_functions/notes_save.php')
+        );
+        $this->notesJobType = max(1, (int) config('hirehop.notes_job_type', 1));
         $this->saveJobPath = $this->normalizePath(
             (string) config('hirehop.save_job_path', '/api/save_job.php')
         );
@@ -336,6 +350,180 @@ class HireHopService
     }
 
     /**
+     * Create a hire-stock catalogue item via POST /modules/stock/save.php (ID=0).
+     *
+     * Documented HireHop fields only (never PSM product_id / company_inventory_id).
+     * Uses JSON body — same transport as working job_save / save_job calls.
+     * Live form-urlencoded posts still returned HireHop error 3 ("Missing parameters")
+     * even when TITLE/ID were present in the client body, indicating these module
+     * endpoints consume JSON (php://input) rather than PHP $_POST form fields.
+     *
+     * @param  array<string, mixed>  $fields
+     * @return array{stock_id: string, payload: array<string, mixed>}
+     */
+    public function createHireStock(array $fields): array
+    {
+        // Reject accidental PSM internal keys so they never reach HireHop.
+        unset(
+            $fields['product_id'],
+            $fields['company_inventory_id'],
+            $fields['company_id'],
+            $fields['inventory_id'],
+            $fields['PRICES'],
+            $fields['HS_CODE'],
+            $fields['PRICING_DATA'],
+            $fields['IMAGE'],
+        );
+
+        $title = trim((string) ($fields['TITLE'] ?? ($fields['title'] ?? '')));
+        if ($title === '') {
+            throw new HireHopApiException('HireHop stock TITLE is required.', 422, 'MISSING_STOCK_TITLE');
+        }
+
+        $body = [
+            'ID' => 0,
+            'TITLE' => mb_substr($title, 0, 85),
+            // Documented: 0=Active, 1=Hidden in picklist, 2=Deleted
+            'STATUS' => array_key_exists('STATUS', $fields) ? (int) $fields['STATUS'] : 0,
+        ];
+
+        foreach ([
+            'ALT_TITLE' => 85,
+            'DESCRIPTION' => null,
+            'PART_NUMBER' => 25,
+            'BARCODE' => 45,
+            'MEMO' => null,
+            'COUNTRY_ORIGIN' => 45,
+            'LOCATION' => 45,
+        ] as $key => $maxLen) {
+            if (!array_key_exists($key, $fields) || $fields[$key] === null) {
+                continue;
+            }
+            $text = trim((string) $fields[$key]);
+            if ($text === '') {
+                continue;
+            }
+            $body[$key] = $maxLen === null ? $text : mb_substr($text, 0, $maxLen);
+        }
+
+        foreach ([
+            'PRICE1',
+            'PRICE2',
+            'PRICE3',
+            'REPLACE_COST',
+            'COST_PRICE',
+            'WEIGHT',
+            'WIDTH',
+            'LENGTH',
+            'HEIGHT',
+            'VOLUME',
+            'MAX_DISCOUNT',
+        ] as $key) {
+            if (!array_key_exists($key, $fields) || $fields[$key] === null || $fields[$key] === '') {
+                continue;
+            }
+            if (!is_numeric($fields[$key])) {
+                continue;
+            }
+            $body[$key] = (float) $fields[$key];
+        }
+
+        // PRICE_TYPE* only when explicitly provided with verified HireHop semantics.
+        // CATEGORY_ID only when a verified HireHop category mapping is supplied (never a raw PSM category id).
+        foreach ([
+            'PRICE_TYPE1',
+            'PRICE_TYPE2',
+            'PRICE_TYPE3',
+            'PRICE_TYPE',
+            'CATEGORY_ID',
+            'VAT_RATE',
+            'NO_SHORTFALL',
+            'MARKETING_PRICE',
+            'EXCLUDE_FROM_WEBSHOP',
+        ] as $key) {
+            if (!array_key_exists($key, $fields) || $fields[$key] === null || $fields[$key] === '') {
+                continue;
+            }
+            $body[$key] = (int) $fields[$key];
+        }
+
+        $this->logOutgoingStockCreateDiagnostics($body);
+        // JSON transport (asForm=false) — matches working HireHop write endpoints.
+        $payload = $this->request('POST', $this->stockSavePath, [], $body, false, false);
+        $stockId = $this->stockIdFromSavePayload($payload);
+        if ($stockId === null || $stockId === '0') {
+            throw new HireHopApiException(
+                'HireHop stock was created but no stock ID was returned.',
+                502,
+                'INVALID_RESPONSE'
+            );
+        }
+
+        return [
+            'stock_id' => $stockId,
+            'payload' => $payload,
+        ];
+    }
+
+    /**
+     * Create a HireHop job note via POST /php_functions/notes_save.php.
+     *
+     * Documented fields only: main_id, type, id, note.
+     * type=1 is Job in HireHop lang "types" (index 1) and notes_list/invoice docs.
+     * Uses JSON body — same transport as working job_save. Live form-urlencoded
+     * posts returned error 321 ("Note field empty") despite a non-empty client-side
+     * note, indicating notes_save was not reading the form body.
+     *
+     * @return array{note_id: string, payload: array<string, mixed>}
+     */
+    public function createJobNote(string $jobId, string $note): array
+    {
+        $canonicalJobId = self::canonicalStockId($jobId);
+        if ($canonicalJobId === null || $canonicalJobId === '0') {
+            throw new HireHopApiException('Invalid HireHop job ID for note.', 422, 'INVALID_JOB_ID');
+        }
+
+        // Preserve original message text (including internal whitespace / line breaks).
+        // Only reject when the entire value is empty/whitespace.
+        if (trim($note) === '') {
+            throw new HireHopApiException('HireHop note text cannot be empty.', 422, 'MISSING_NOTE');
+        }
+
+        $body = [
+            'main_id' => (int) $canonicalJobId,
+            'type' => $this->notesJobType,
+            'id' => 0,
+            'note' => $note,
+        ];
+
+        $this->logOutgoingNoteCreateDiagnostics($body);
+        // JSON transport (asForm=false) — matches working HireHop write endpoints.
+        $payload = $this->request('POST', $this->notesSavePath, [], $body, false, false);
+        $noteId = $this->noteIdFromSavePayload($payload);
+        if ($noteId === null || $noteId === '0') {
+            throw new HireHopApiException(
+                'HireHop note was saved but no note ID was returned.',
+                502,
+                'INVALID_RESPONSE'
+            );
+        }
+
+        $associatedJobId = $this->noteJobIdFromSavePayload($payload);
+        if ($associatedJobId !== null && $associatedJobId !== $canonicalJobId) {
+            throw new HireHopApiException(
+                'HireHop note was saved against an unexpected job ID.',
+                502,
+                'INVALID_RESPONSE'
+            );
+        }
+
+        return [
+            'note_id' => $noteId,
+            'payload' => $payload,
+        ];
+    }
+
+    /**
      * Create a HireHop job via POST /php_functions/job_save.php (job=0).
      * Does not attach products — call addHireItems() after persisting the job ID.
      *
@@ -506,6 +694,7 @@ class HireHopService
         array $query = [],
         ?array $body = null,
         bool $allowRetry = false,
+        bool $asForm = false,
     ): array {
         $this->acquireSlot();
 
@@ -517,6 +706,10 @@ class HireHopService
             'url' => $url,
             'query' => $query,
             'has_body' => $body !== null,
+            'body_encoding' => $asForm ? 'form' : 'json',
+            'content_type' => $asForm ? 'application/x-www-form-urlencoded' : 'application/json',
+            'body_keys' => is_array($body) ? array_keys($body) : [],
+            'body_value_kinds' => is_array($body) ? $this->bodyValueKinds($body) : [],
             'attempt' => $allowRetry ? 1 : 2,
         ]);
 
@@ -527,10 +720,12 @@ class HireHopService
                     'Accept' => 'application/json',
                 ]);
 
-            $response = match ($method) {
-                'POST' => $pending->asJson()->post($this->urlWithQuery($url, $query), $body ?? []),
-                default => $pending->get($url, $query),
-            };
+            if ($method === 'POST') {
+                $pending = $asForm ? $pending->asForm() : $pending->asJson();
+                $response = $pending->post($this->urlWithQuery($url, $query), $body ?? []);
+            } else {
+                $response = $pending->get($url, $query);
+            }
         } catch (ConnectionException $e) {
             Log::debug('HireHop API request failed', [
                 'company_id' => $this->companyId,
@@ -935,6 +1130,79 @@ class HireHopService
     }
 
     /**
+     * Safe pre-send diagnostics for hire-stock create (no token, no binary payloads).
+     *
+     * @param  array<string, mixed>  $body
+     */
+    private function logOutgoingStockCreateDiagnostics(array $body): void
+    {
+        $title = (string) ($body['TITLE'] ?? '');
+        Log::info('HireHop stock create outgoing request diagnostics', [
+            'company_id' => $this->companyId,
+            'endpoint' => $this->stockSavePath,
+            'content_type' => 'application/json',
+            'id_value' => $body['ID'] ?? null,
+            'id_is_zero' => ((string) ($body['ID'] ?? '')) === '0',
+            'title_empty' => trim($title) === '',
+            'title_length' => strlen($title),
+            'status_value' => $body['STATUS'] ?? null,
+            'parameter_names' => array_keys($body),
+            'parameter_value_kinds' => $this->bodyValueKinds($body),
+        ]);
+    }
+
+    /**
+     * Safe pre-send diagnostics for job notes (never logs note content).
+     *
+     * @param  array<string, mixed>  $body
+     */
+    private function logOutgoingNoteCreateDiagnostics(array $body): void
+    {
+        $note = (string) ($body['note'] ?? '');
+        Log::info('HireHop note create outgoing request diagnostics', [
+            'company_id' => $this->companyId,
+            'endpoint' => $this->notesSavePath,
+            'content_type' => 'application/json',
+            'main_id' => $body['main_id'] ?? null,
+            'type' => $body['type'] ?? null,
+            'id' => $body['id'] ?? null,
+            'note_empty' => trim($note) === '',
+            'note_length' => strlen($note),
+            'has_note_key' => array_key_exists('note', $body),
+            'parameter_names' => array_keys($body),
+            'parameter_value_kinds' => $this->bodyValueKinds($body),
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $body
+     * @return array<string, string>
+     */
+    private function bodyValueKinds(array $body): array
+    {
+        $kinds = [];
+        foreach ($body as $key => $value) {
+            if ($value === null) {
+                $kinds[$key] = 'null';
+            } elseif (is_bool($value)) {
+                $kinds[$key] = 'bool:'.($value ? 'true' : 'false');
+            } elseif (is_int($value)) {
+                $kinds[$key] = 'int';
+            } elseif (is_float($value)) {
+                $kinds[$key] = 'float';
+            } elseif (is_string($value)) {
+                $kinds[$key] = 'string:len='.strlen($value);
+            } elseif (is_array($value)) {
+                $kinds[$key] = 'array:count='.count($value);
+            } else {
+                $kinds[$key] = get_debug_type($value);
+            }
+        }
+
+        return $kinds;
+    }
+
+    /**
      * @return list<array{person_id: string, client_id: string, company: ?string, name: ?string, email: ?string, telephone: ?string, address: ?string}>
      */
     private function contactsFromAutocompletePayload(array $payload): array
@@ -1012,6 +1280,108 @@ class HireHopService
         }
 
         return $contacts;
+    }
+
+    /**
+     * First row object from notes_save / notes_list style payloads.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function firstNoteRow(array $payload): ?array
+    {
+        $rows = $payload['rows'] ?? null;
+        if (!is_array($rows) || $rows === []) {
+            return null;
+        }
+
+        $first = array_is_list($rows) ? ($rows[0] ?? null) : $rows;
+
+        return is_array($first) ? $first : null;
+    }
+
+    /**
+     * Extract a note ID from /php_functions/notes_save.php response shapes.
+     *
+     * Documented: rows[0].id / rows[0].cells.id (list or object rows).
+     */
+    private function noteIdFromSavePayload(array $payload): ?string
+    {
+        $first = $this->firstNoteRow($payload);
+        if ($first !== null) {
+            $cells = is_array($first['cells'] ?? null) ? $first['cells'] : null;
+            $fromRow = $this->scalarId(
+                $first['id']
+                    ?? ($first['ID'] ?? null)
+                    ?? ($cells['id'] ?? null)
+                    ?? ($cells['ID'] ?? null)
+            );
+            if ($fromRow !== null) {
+                return $fromRow;
+            }
+        }
+
+        return $this->scalarId($payload['id'] ?? ($payload['ID'] ?? null));
+    }
+
+    /**
+     * Extract associated job ID from notes_save response (rows[0].cells.job) when present.
+     */
+    private function noteJobIdFromSavePayload(array $payload): ?string
+    {
+        $first = $this->firstNoteRow($payload);
+        if ($first === null) {
+            return null;
+        }
+
+        $cells = is_array($first['cells'] ?? null) ? $first['cells'] : null;
+
+        return $this->scalarId(
+            $cells['job']
+                ?? ($cells['JOB'] ?? null)
+                ?? ($first['job'] ?? null)
+                ?? ($first['JOB'] ?? null)
+        );
+    }
+
+    /**
+     * Extract a hire-stock ID from /modules/stock/save.php response shapes.
+     *
+     * Documented variants:
+     * - rows[0].id
+     * - rows[0].data.ID
+     * - top-level ID / id
+     * Also accept object-shaped rows (non-list).
+     */
+    private function stockIdFromSavePayload(array $payload): ?string
+    {
+        $rows = $payload['rows'] ?? null;
+        if (is_array($rows) && $rows !== []) {
+            $first = array_is_list($rows) ? ($rows[0] ?? null) : $rows;
+            if (is_array($first)) {
+                $data = is_array($first['data'] ?? null) ? $first['data'] : null;
+                $fromRow = $this->scalarId(
+                    $first['id']
+                        ?? ($first['ID'] ?? null)
+                        ?? ($data['ID'] ?? null)
+                        ?? ($data['id'] ?? null)
+                );
+                if ($fromRow !== null) {
+                    return $fromRow;
+                }
+            }
+        }
+
+        $data = is_array($payload['data'] ?? null) ? $payload['data'] : null;
+        if (is_array($data)) {
+            $fromData = $this->scalarId(
+                $data['ID'] ?? ($data['id'] ?? (is_array($data[0] ?? null) ? ($data[0]['ID'] ?? ($data[0]['id'] ?? null)) : null))
+            );
+            if ($fromData !== null) {
+                return $fromData;
+            }
+        }
+
+        return $this->scalarId($payload['ID'] ?? ($payload['id'] ?? null));
     }
 
     private function scalarId(mixed $value): ?string

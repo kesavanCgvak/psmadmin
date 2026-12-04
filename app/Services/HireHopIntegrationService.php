@@ -6,6 +6,7 @@ use App\Exceptions\HireHopApiException;
 use App\Models\Company;
 use App\Models\CompanyIntegration;
 use App\Models\Equipment;
+use App\Models\HireHopIntegrationLog;
 use App\Models\Product;
 use App\Models\RentalJob;
 use App\Models\RentalJobComment;
@@ -15,6 +16,7 @@ use App\Models\UserProfile;
 use App\Support\RentalShippingMethods;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -127,9 +129,8 @@ class HireHopIntegrationService
      * Resolve or create the HireHop address-book client for the PSM requester.
      *
      * Search: verified name_autocomplete.php with email / company / person terms.
-     * Match: exact email, or company+name, or unique company when email empty —
-     * never the first row merely because a name matched. Ambiguous sets fail safely.
-     * Create: verified job_save_contact.php (lowercase id response).
+     * Match: exact email, or exact company+name only — never name/company/phone alone.
+     * Ambiguous sets fail safely. Create: verified job_save_contact.php (lowercase id).
      *
      * @return array{client_id: string, person_id: ?string, created: bool}
      */
@@ -196,10 +197,17 @@ class HireHopIntegrationService
             return false;
         }
 
-        if ($status === self::SYNC_PROCESSING && ($hirehopJobId === null || $hirehopJobId === '')) {
+        if ($status === self::SYNC_PROCESSING) {
+            // Active processing must not be retried. Stale processing without a job ID is
+            // converted to requires_investigation by the sync job (not retryable here).
+            // Stale processing with a job ID may resume product attachment only.
+            if ($hirehopJobId === null || $hirehopJobId === '') {
+                return false;
+            }
+
             $lockSeconds = max(60, (int) config('hirehop.processing_lock_seconds', 300));
             if ($lastAttemptAt === null || $lastAttemptAt === '') {
-                return true;
+                return false;
             }
             try {
                 $attempt = $lastAttemptAt instanceof CarbonInterface
@@ -208,12 +216,8 @@ class HireHopIntegrationService
 
                 return $attempt->lt(now()->subSeconds($lockSeconds));
             } catch (\Throwable $e) {
-                return true;
+                return false;
             }
-        }
-
-        if ($status === self::SYNC_PROCESSING) {
-            return false;
         }
 
         return in_array($status, [
@@ -307,11 +311,257 @@ class HireHopIntegrationService
     }
 
     /**
+     * Create a HireHop job note (type=1) for an existing HireHop job.
+     *
+     * @return array{note_id: string, payload: array<string, mixed>}
+     */
+    public function createJobNote(string $jobId, string $note): array
+    {
+        return $this->api->createJobNote($jobId, $note);
+    }
+
+    /**
      * @return array<string, mixed>
      */
     public function addHireItem(string $jobId, string $hirehopStockId, int|float $quantity): array
     {
         return $this->api->addHireItems($jobId, [$hirehopStockId => $quantity]);
+    }
+
+    /**
+     * Provider-scoped private message for a supply job.
+     * Stored as rental_job_comments.message with is_private=true.
+     */
+    public static function resolvePrivateMessage(SupplyJob $supplyJob): ?string
+    {
+        $message = RentalJobComment::query()
+            ->where('supply_job_id', $supplyJob->id)
+            ->where('is_private', true)
+            ->orderBy('id')
+            ->value('message');
+
+        $message = trim((string) ($message ?? ''));
+
+        return $message !== '' ? $message : null;
+    }
+
+    /**
+     * Rental-request offer requirements (rental_jobs.offer_requirements).
+     */
+    public static function resolveOfferRequirements(RentalJob $rentalJob): ?string
+    {
+        $text = trim((string) ($rentalJob->offer_requirements ?? ''));
+
+        return $text !== '' ? $text : null;
+    }
+
+    /**
+     * HireHop notes_save has a single compulsory `note` field (no title).
+     * Send the original PSM text only — do not invent titles or tracking metadata.
+     */
+    public static function formatJobNote(string $title, string $body): string
+    {
+        return $body;
+    }
+
+    /**
+     * Whether a note of this action was already created successfully for the supply job.
+     */
+    public static function noteAlreadyCreated(int $supplyJobId, string $action): bool
+    {
+        return HireHopIntegrationLog::query()
+            ->where('supply_job_id', $supplyJobId)
+            ->where('action', $action)
+            ->where('status', HireHopIntegrationLog::STATUS_SUCCESS)
+            ->exists();
+    }
+
+    /**
+     * Prior note create timed out / response lost — do not auto-retry create.
+     */
+    public static function noteCreateUncertain(int $supplyJobId, string $action): bool
+    {
+        if (self::noteAlreadyCreated($supplyJobId, $action)) {
+            return false;
+        }
+
+        return HireHopIntegrationLog::query()
+            ->where('supply_job_id', $supplyJobId)
+            ->where('action', $action)
+            ->where('status', HireHopIntegrationLog::STATUS_FAILED)
+            ->where('error_message', 'like', 'note_creation_uncertain%')
+            ->exists();
+    }
+
+    /**
+     * Create a HireHop hire-stock item for the provider catalogue.
+     *
+     * @param  array<string, mixed>  $fields
+     * @return array{stock_id: string, payload: array<string, mixed>}
+     */
+    public function createHireStock(array $fields): array
+    {
+        return $this->api->createHireStock($fields);
+    }
+
+    /**
+     * Resolve an existing company_inventory.hirehop_stock_id or create hire stock and persist it.
+     *
+     * Uses a row lock so concurrent syncs for the same inventory row do not double-create.
+     * Persists the stock ID immediately after a successful create (before job attachment).
+     *
+     * @return array{stock_id: string, created: bool}
+     */
+    public function ensureHireHopStockMapped(Equipment $inventory, Product $product): array
+    {
+        return DB::transaction(function () use ($inventory, $product) {
+            /** @var Equipment|null $locked */
+            $locked = Equipment::query()
+                ->whereKey($inventory->id)
+                ->where('company_id', $this->providerCompanyId)
+                ->lockForUpdate()
+                ->first();
+
+            if (!$locked) {
+                throw new HireHopApiException(
+                    'Provider inventory row was not found for HireHop stock mapping.',
+                    422,
+                    'MISSING_INVENTORY'
+                );
+            }
+
+            $existing = self::resolveHireHopStockId($locked);
+            if ($existing !== null && $existing !== '0') {
+                return [
+                    'stock_id' => $existing,
+                    'created' => false,
+                ];
+            }
+
+            $created = $this->api->createHireStock($this->buildHireStockPayload($locked, $product));
+            $stockId = HireHopService::canonicalStockId($created['stock_id'] ?? null);
+            if ($stockId === null || $stockId === '0') {
+                throw new HireHopApiException(
+                    'HireHop stock was created but no stock ID was returned.',
+                    502,
+                    'INVALID_RESPONSE'
+                );
+            }
+
+            $locked->hirehop_stock_id = $stockId;
+            $locked->save();
+
+            return [
+                'stock_id' => $stockId,
+                'created' => true,
+            ];
+        });
+    }
+
+    /**
+     * Map PSM provider inventory + product fields onto HireHop hire-stock save fields.
+     * Omits unverified / empty values. Does not send PSM IDs, images, HS_CODE, or PRICES.
+     *
+     * @return array<string, mixed>
+     */
+    public function buildHireStockPayload(Equipment $inventory, Product $product): array
+    {
+        $product->loadMissing(['brand', 'linearUnit', 'weightUnit']);
+        $inventory->loadMissing(['linearUnit', 'weightUnit']);
+
+        $title = self::productDisplayName($product);
+        if ($title === '') {
+            $title = trim((string) ($product->psm_code ?? $product->model ?? ''));
+        }
+        if ($title === '') {
+            // TITLE is mandatory for HireHop create; use a stable non-empty fallback.
+            $title = 'PSM product '.$product->id;
+        }
+
+        $payload = [
+            'ID' => 0,
+            'TITLE' => mb_substr($title, 0, 85),
+            // Documented default: 0 = Active
+            'STATUS' => 0,
+        ];
+
+        $altTitle = trim((string) ($product->model ?? ''));
+        if ($altTitle !== '' && strcasecmp($altTitle, $title) !== 0) {
+            $payload['ALT_TITLE'] = mb_substr($altTitle, 0, 85);
+        }
+
+        $description = trim((string) ($inventory->description ?? ''));
+        if ($description !== '') {
+            $payload['DESCRIPTION'] = $description;
+        }
+
+        $partNumber = trim((string) ($inventory->software_code ?? ''));
+        if ($partNumber === '') {
+            $partNumber = trim((string) ($product->psm_code ?? ''));
+        }
+        if ($partNumber !== '') {
+            $payload['PART_NUMBER'] = mb_substr($partNumber, 0, 25);
+        }
+
+        $rentalPrice = $inventory->rental_price;
+        if ($rentalPrice !== null && is_numeric($rentalPrice) && (float) $rentalPrice > 0) {
+            // PRICE1 is documented for hire stock. PRICE_TYPE1 omitted: PSM rental_price
+            // has no verified HireHop period (0=one-off … 3=weekly).
+            $payload['PRICE1'] = (float) $rentalPrice;
+        }
+
+        $replaceCost = $inventory->replacement_price ?? $product->replacement_price;
+        if ($replaceCost !== null && is_numeric($replaceCost) && (float) $replaceCost > 0) {
+            $payload['REPLACE_COST'] = (float) $replaceCost;
+        }
+
+        $origin = trim((string) ($inventory->country_of_origin ?? $product->country_of_origin ?? ''));
+        if ($origin !== '') {
+            $payload['COUNTRY_ORIGIN'] = mb_substr($origin, 0, 45);
+        }
+
+        // HireHop expects WEIGHT in KG and WIDTH/LENGTH/HEIGHT in metres.
+        $linearCode = self::unitCode($inventory->linearUnit ?? $product->linearUnit ?? null);
+        $weightCode = self::unitCode($inventory->weightUnit ?? $product->weightUnit ?? null);
+
+        $width = self::toMeters(
+            self::firstNumeric($inventory->width, $product->width),
+            $linearCode
+        );
+        $length = self::toMeters(
+            self::firstNumeric($inventory->length, $product->length),
+            $linearCode
+        );
+        $height = self::toMeters(
+            self::firstNumeric($inventory->height, $product->height),
+            $linearCode
+        );
+        $weight = self::toKilograms(
+            self::firstNumeric($inventory->weight, $product->weight),
+            $weightCode
+        );
+
+        if ($width !== null) {
+            $payload['WIDTH'] = $width;
+        }
+        if ($length !== null) {
+            $payload['LENGTH'] = $length;
+        }
+        if ($height !== null) {
+            $payload['HEIGHT'] = $height;
+        }
+        if ($weight !== null) {
+            $payload['WEIGHT'] = $weight;
+        }
+
+        // Never include PSM internal identifiers in the HireHop body.
+        unset(
+            $payload['product_id'],
+            $payload['company_inventory_id'],
+            $payload['company_id'],
+        );
+
+        return $payload;
     }
 
     public static function productDisplayName(Product $product): string
@@ -320,6 +570,119 @@ class HireHopIntegrationService
         $brand = $product->brand->name ?? '';
 
         return trim($brand.' '.($product->model ?? ''));
+    }
+
+    /**
+     * Product IDs previously marked as uncertain HireHop stock creates (do not auto-retry create).
+     *
+     * @param  list<array<string, mixed>>|null  $missing
+     * @return list<int>
+     */
+    public static function uncertainStockCreateProductIds(?array $missing): array
+    {
+        if (!is_array($missing) || $missing === []) {
+            return [];
+        }
+
+        $ids = [];
+        foreach ($missing as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $reason = strtolower((string) ($row['reason'] ?? ''));
+            if (!str_contains($reason, 'stock_creation_uncertain')) {
+                continue;
+            }
+            $productId = isset($row['product_id']) ? (int) $row['product_id'] : 0;
+            if ($productId > 0) {
+                $ids[] = $productId;
+            }
+        }
+
+        return array_values(array_unique($ids));
+    }
+
+    private static function unitCode(mixed $unit): ?string
+    {
+        if (!is_object($unit)) {
+            return null;
+        }
+
+        $code = strtolower(trim((string) ($unit->code ?? '')));
+        if ($code !== '') {
+            return $code;
+        }
+
+        $name = strtolower(trim((string) ($unit->name ?? '')));
+
+        return $name !== '' ? $name : null;
+    }
+
+    private static function firstNumeric(mixed ...$values): ?float
+    {
+        foreach ($values as $value) {
+            if ($value === null || $value === '') {
+                continue;
+            }
+            if (is_numeric($value)) {
+                return (float) $value;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Convert a linear measure to metres for HireHop WIDTH/LENGTH/HEIGHT.
+     * Returns null when the unit is unknown so we omit rather than send wrong values.
+     */
+    private static function toMeters(?float $value, ?string $unit): ?float
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        $u = strtolower(trim((string) $unit));
+        if ($u === '' || in_array($u, ['m', 'meter', 'metre', 'meters', 'metres'], true)) {
+            return round($value, 4);
+        }
+        if (in_array($u, ['cm', 'centimeter', 'centimetre', 'centimeters', 'centimetres'], true)) {
+            return round($value / 100, 4);
+        }
+        if (in_array($u, ['mm', 'millimeter', 'millimetre', 'millimeters', 'millimetres'], true)) {
+            return round($value / 1000, 4);
+        }
+        if (in_array($u, ['in', 'inch', 'inches'], true)) {
+            return round($value * 0.0254, 4);
+        }
+        if (in_array($u, ['ft', 'foot', 'feet'], true)) {
+            return round($value * 0.3048, 4);
+        }
+
+        return null;
+    }
+
+    /**
+     * Convert weight to kilograms for HireHop WEIGHT.
+     */
+    private static function toKilograms(?float $value, ?string $unit): ?float
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        $u = strtolower(trim((string) $unit));
+        if ($u === '' || in_array($u, ['kg', 'kilogram', 'kilograms'], true)) {
+            return round($value, 4);
+        }
+        if (in_array($u, ['g', 'gram', 'grams'], true)) {
+            return round($value / 1000, 4);
+        }
+        if (in_array($u, ['lb', 'lbs', 'pound', 'pounds'], true)) {
+            return round($value * 0.45359237, 4);
+        }
+
+        return null;
     }
 
     /**
@@ -414,26 +777,16 @@ class HireHopIntegrationService
         return implode(', ', $parts);
     }
 
+    /**
+     * Job memo (HireHop "details") — must NOT include Private Message or Offer Requirements.
+     * Those are transferred as separate HireHop Notes via notes_save.php.
+     */
     protected static function buildJobDetails(RentalJob $rentalJob, SupplyJob $supplyJob): string
     {
         $chunks = [];
         $global = trim((string) ($rentalJob->global_message ?? ''));
         if ($global !== '') {
             $chunks[] = 'Global message: '.$global;
-        }
-        $requirements = trim((string) ($rentalJob->offer_requirements ?? ''));
-        if ($requirements !== '') {
-            $chunks[] = 'Offer requirements: '.$requirements;
-        }
-
-        $private = RentalJobComment::query()
-            ->where('supply_job_id', $supplyJob->id)
-            ->where('is_private', true)
-            ->orderBy('id')
-            ->value('message');
-        $private = trim((string) ($private ?? ''));
-        if ($private !== '') {
-            $chunks[] = 'Private message: '.$private;
         }
 
         if (!empty($supplyJob->is_similar_request)) {
@@ -539,52 +892,8 @@ class HireHopIntegrationService
             }
         }
 
-        if ($companyLower !== '' && $emailLower === '') {
-            $companyMatches = array_values(array_filter(
-                $contacts,
-                static fn (array $c): bool => strtolower((string) ($c['company'] ?? '')) === $companyLower
-            ));
-            $unique = $this->uniqueContactsByClientId($companyMatches);
-            if (count($unique) === 1) {
-                $only = $unique[0];
-                $remoteEmail = strtolower((string) ($only['email'] ?? ''));
-                // Unique company match is accepted only when HireHop has no conflicting email.
-                if ($remoteEmail === '' || $remoteEmail === $emailLower) {
-                    return $only;
-                }
-            }
-            if (count($unique) > 1) {
-                throw new HireHopApiException(
-                    'Multiple HireHop contacts match this company; link the customer manually.',
-                    422,
-                    'AMBIGUOUS_CONTACT'
-                );
-            }
-        }
-
-        if ($telephoneDigits !== '' && strlen($telephoneDigits) >= 7) {
-            $phoneMatches = array_values(array_filter(
-                $contacts,
-                static function (array $c) use ($telephoneDigits): bool {
-                    $remote = preg_replace('/\D+/', '', (string) ($c['telephone'] ?? '')) ?? '';
-
-                    return $remote !== '' && $remote === $telephoneDigits;
-                }
-            ));
-            $unique = $this->uniqueContactsByClientId($phoneMatches);
-            if (count($unique) === 1) {
-                return $unique[0];
-            }
-            if (count($unique) > 1) {
-                throw new HireHopApiException(
-                    'Multiple HireHop contacts match this telephone; link the customer manually.',
-                    422,
-                    'AMBIGUOUS_CONTACT'
-                );
-            }
-        }
-
-        // Name-only matches are intentionally ignored to avoid linking the wrong customer.
+        // Company-only, telephone-only, and name-only matches are intentionally ignored.
+        // Require exact email or exact company+name to avoid linking the wrong customer.
         return null;
     }
 

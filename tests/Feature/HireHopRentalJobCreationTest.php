@@ -10,9 +10,11 @@ use App\Models\Brand;
 use App\Models\Company;
 use App\Models\CompanyIntegration;
 use App\Models\Equipment;
+use App\Models\HireHopIntegrationLog;
 use App\Models\HireHopJobSyncLog;
 use App\Models\Product;
 use App\Models\RentalJob;
+use App\Models\RentalJobComment;
 use App\Models\RentalSoftware;
 use App\Models\SupplyJob;
 use App\Models\SupplyJobProduct;
@@ -45,6 +47,9 @@ class HireHopRentalJobCreationTest extends TestCase
             'hirehop.job_save_contact_path' => '/php_functions/job_save_contact.php',
             'hirehop.job_save_path' => '/php_functions/job_save.php',
             'hirehop.save_job_path' => '/api/save_job.php',
+            'hirehop.stock_save_path' => '/modules/stock/save.php',
+            'hirehop.notes_save_path' => '/php_functions/notes_save.php',
+            'hirehop.notes_job_type' => 1,
             'hirehop.contacts_list_rows' => 25,
             'hirehop.processing_lock_seconds' => 300,
             'hirehop.retry_delay_ms' => 0,
@@ -405,20 +410,584 @@ class HireHopRentalJobCreationTest extends TestCase
         $this->assertSame('55', SupplyJob::query()->where('rental_job_id', $rentalJob->id)->value('hirehop_client_id'));
     }
 
-    public function test_missing_hirehop_stock_mapping_is_product_level_failure(): void
+    public function test_missing_mapping_creates_stock_then_attaches(): void
     {
-        [$rentalJob, $supplyJob] = $this->seedRentalWithProvider(hirehop: true, mapped: false);
-        $this->fakeSuccessfulHireHopFlow(jobId: 333);
+        [$rentalJob, $supplyJob, $product] = $this->seedRentalWithProvider(hirehop: true, mapped: false);
+        $inventory = Equipment::query()
+            ->where('company_id', $supplyJob->provider_id)
+            ->where('product_id', $product->id)
+            ->firstOrFail();
+        $this->assertNull(HireHopIntegrationService::resolveHireHopStockId($inventory));
+
+        $stockCreateCalls = 0;
+        Http::preventStrayRequests();
+        Http::fake(function (Request $request) use (&$stockCreateCalls) {
+            if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
+                return Http::response([
+                    $this->autocompleteContact(5, 77, 'Rita', 'Rita Co', 'rita@example.com'),
+                ], 200);
+            }
+            if (str_contains($request->url(), '/php_functions/job_save.php')) {
+                return Http::response(['ID' => 333], 200);
+            }
+            if (str_contains($request->url(), '/modules/stock/save.php')) {
+                $stockCreateCalls++;
+                $this->assertTrue($request->hasHeader('X-TOKEN', self::TOKEN));
+                $this->assertStringContainsString('application/json', (string) ($request->header('Content-Type')[0] ?? ''));
+                $data = $request->data();
+                $this->assertSame(0, (int) ($data['ID'] ?? -1));
+                $this->assertNotSame('', trim((string) ($data['TITLE'] ?? '')));
+                $this->assertStringContainsString('"ID":0', $request->body());
+                $this->assertArrayNotHasKey('product_id', $data);
+                $this->assertArrayNotHasKey('company_inventory_id', $data);
+
+                return Http::response([
+                    'rows' => [['data' => ['ID' => 5551]]],
+                ], 200);
+            }
+            if (str_contains($request->url(), '/api/save_job.php')) {
+                $data = $request->data();
+                $this->assertSame(333, (int) ($data['job'] ?? 0));
+                $this->assertSame(['b5551'], array_keys($data['items'] ?? []));
+                $this->assertEquals(2, $data['items']['b5551'] ?? null);
+
+                return Http::response(['ID' => 333, 'items' => []], 200);
+            }
+
+            return Http::response(['error' => 'unexpected '.$request->url()], 500);
+        });
 
         CreateHireHopJobFromRentalRequestJob::dispatchSync($rentalJob->id);
 
         $supplyJob->refresh();
+        $inventory->refresh();
+        $this->assertSame(1, $stockCreateCalls);
+        $this->assertSame('5551', $inventory->hirehop_stock_id);
         $this->assertSame('333', $supplyJob->hirehop_job_id);
+        $this->assertSame(HireHopIntegrationService::SYNC_COMPLETED, $supplyJob->hirehop_sync_status);
+        $this->assertSame('5551', $supplyJob->hirehop_products_synced[0]['hirehop_stock_id'] ?? null);
+    }
+
+    public function test_existing_mapping_skips_stock_create(): void
+    {
+        [$rentalJob] = $this->seedRentalWithProvider(hirehop: true, mapped: true);
+        $this->fakeSuccessfulHireHopFlow(jobId: 334);
+
+        CreateHireHopJobFromRentalRequestJob::dispatchSync($rentalJob->id);
+
+        Http::assertNotSent(fn (Request $r) => str_contains($r->url(), '/modules/stock/save.php'));
+        Http::assertSent(fn (Request $r) => str_contains($r->url(), '/api/save_job.php')
+            && array_key_exists('b100', $r->data()['items'] ?? [])
+            && (float) ($r->data()['items']['b100'] ?? 0) === 2.0);
+    }
+
+    public function test_attach_failure_after_stock_create_reuses_mapping_on_retry(): void
+    {
+        [$rentalJob, $supplyJob, $product] = $this->seedRentalWithProvider(hirehop: true, mapped: false);
+        $inventory = Equipment::query()
+            ->where('company_id', $supplyJob->provider_id)
+            ->where('product_id', $product->id)
+            ->firstOrFail();
+
+        $stockCreateCalls = 0;
+        Http::preventStrayRequests();
+        Http::fake(function (Request $request) use (&$stockCreateCalls) {
+            if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
+                return Http::response([
+                    $this->autocompleteContact(5, 77, 'Rita', 'Rita Co', 'rita@example.com'),
+                ], 200);
+            }
+            if (str_contains($request->url(), '/php_functions/job_save.php')) {
+                return Http::response(['ID' => 340], 200);
+            }
+            if (str_contains($request->url(), '/modules/stock/save.php')) {
+                $stockCreateCalls++;
+
+                return Http::response(['rows' => [['id' => 7777]]], 200);
+            }
+            if (str_contains($request->url(), '/api/save_job.php')) {
+                return Http::response(['error' => 'attach failed'], 200);
+            }
+
+            return Http::response(['error' => 'unexpected '.$request->url()], 500);
+        });
+
+        CreateHireHopJobFromRentalRequestJob::dispatchSync($rentalJob->id);
+
+        $supplyJob->refresh();
+        $inventory->refresh();
+        $this->assertSame(1, $stockCreateCalls);
+        $this->assertSame('7777', $inventory->hirehop_stock_id);
         $this->assertSame(HireHopIntegrationService::SYNC_FAILED, $supplyJob->hirehop_sync_status);
-        $this->assertStringContainsString('no HireHop stock mapping', (string) $supplyJob->hirehop_sync_error);
-        $this->assertIsArray($supplyJob->hirehop_products_missing);
-        $this->assertNotEmpty($supplyJob->hirehop_products_missing);
+        $this->assertSame('340', $supplyJob->hirehop_job_id);
+
+        $retryStockCreates = 0;
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::preventStrayRequests();
+        Http::fake(function (Request $request) use (&$retryStockCreates) {
+            if (str_contains($request->url(), '/modules/stock/save.php')) {
+                $retryStockCreates++;
+
+                return Http::response(['rows' => [['data' => ['ID' => 9999]]]], 200);
+            }
+            if (str_contains($request->url(), '/api/save_job.php')) {
+                $items = $request->data()['items'] ?? [];
+                $this->assertSame(['b7777'], array_keys($items));
+                $this->assertEquals(2, $items['b7777'] ?? null);
+
+                return Http::response(['ID' => 340, 'items' => []], 200);
+            }
+
+            return Http::response(['error' => 'unexpected '.$request->url()], 500);
+        });
+
+        CreateHireHopJobFromRentalRequestJob::dispatchSync($rentalJob->id);
+
+        $supplyJob->refresh();
+        $inventory->refresh();
+        $this->assertSame(0, $retryStockCreates);
+        $this->assertSame('7777', $inventory->hirehop_stock_id);
+        $this->assertSame(HireHopIntegrationService::SYNC_COMPLETED, $supplyJob->hirehop_sync_status);
+    }
+
+    public function test_stock_create_timeout_does_not_blindly_retry_create(): void
+    {
+        [$rentalJob, $supplyJob, $product] = $this->seedRentalWithProvider(hirehop: true, mapped: false);
+
+        Http::preventStrayRequests();
+        Http::fake(function (Request $request) {
+            if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
+                return Http::response([
+                    $this->autocompleteContact(5, 77, 'Rita', 'Rita Co', 'rita@example.com'),
+                ], 200);
+            }
+            if (str_contains($request->url(), '/php_functions/job_save.php')) {
+                return Http::response(['ID' => 341], 200);
+            }
+            if (str_contains($request->url(), '/modules/stock/save.php')) {
+                throw new \Illuminate\Http\Client\ConnectionException('Connection timed out');
+            }
+
+            return Http::response(['error' => 'unexpected '.$request->url()], 500);
+        });
+
+        CreateHireHopJobFromRentalRequestJob::dispatchSync($rentalJob->id);
+
+        $supplyJob->refresh();
+        $this->assertSame('341', $supplyJob->hirehop_job_id);
+        $this->assertSame(HireHopIntegrationService::SYNC_FAILED, $supplyJob->hirehop_sync_status);
+        $this->assertStringContainsString('stock_creation_uncertain', (string) json_encode($supplyJob->hirehop_products_missing));
+
+        $retryStockCreates = 0;
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::preventStrayRequests();
+        Http::fake(function (Request $request) use (&$retryStockCreates) {
+            if (str_contains($request->url(), '/modules/stock/save.php')) {
+                $retryStockCreates++;
+
+                return Http::response(['rows' => [['data' => ['ID' => 8888]]]], 200);
+            }
+            if (str_contains($request->url(), '/api/save_job.php')) {
+                return Http::response(['ID' => 341, 'items' => []], 200);
+            }
+
+            return Http::response(['error' => 'unexpected '.$request->url()], 500);
+        });
+
+        CreateHireHopJobFromRentalRequestJob::dispatchSync($rentalJob->id);
+
+        $supplyJob->refresh();
+        $this->assertSame(0, $retryStockCreates);
+        $this->assertNull(
+            Equipment::query()
+                ->where('company_id', $supplyJob->provider_id)
+                ->where('product_id', $product->id)
+                ->value('hirehop_stock_id')
+        );
+        $this->assertStringContainsString('stock_creation_uncertain', (string) json_encode($supplyJob->hirehop_products_missing));
+    }
+
+    public function test_missing_inventory_row_is_product_level_failure(): void
+    {
+        [$rentalJob, $supplyJob, $product] = $this->seedRentalWithProvider(hirehop: true, mapped: false);
+        Equipment::query()
+            ->where('company_id', $supplyJob->provider_id)
+            ->where('product_id', $product->id)
+            ->forceDelete();
+
+        $this->fakeSuccessfulHireHopFlow(jobId: 342);
+
+        CreateHireHopJobFromRentalRequestJob::dispatchSync($rentalJob->id);
+
+        $supplyJob->refresh();
+        $this->assertSame('342', $supplyJob->hirehop_job_id);
+        $this->assertSame(HireHopIntegrationService::SYNC_FAILED, $supplyJob->hirehop_sync_status);
+        $this->assertStringContainsString('no provider inventory row', (string) $supplyJob->hirehop_sync_error);
+        Http::assertNotSent(fn (Request $r) => str_contains($r->url(), '/modules/stock/save.php'));
         Http::assertNotSent(fn (Request $r) => str_contains($r->url(), '/api/save_job.php'));
+    }
+
+    public function test_providers_use_own_token_and_stock_mapping_on_create(): void
+    {
+        $software = $this->software('HireHop Cloud');
+        [$requester] = $this->companyUser('Rita Co', 'user', 'rita@example.com');
+        [$providerUserA, $providerA] = $this->companyUser('Provider A', 'provider');
+        [$providerUserB, $providerB] = $this->companyUser('Provider B', 'provider');
+        $providerA->update(['rental_software_id' => $software->id]);
+        $providerB->update(['rental_software_id' => $software->id]);
+
+        CompanyIntegration::create([
+            'company_id' => $providerA->id,
+            'integration_type' => 'hirehop',
+            'api_key' => 'token-provider-a-AAAA',
+            'api_base_url' => 'https://myhirehop.com',
+        ]);
+        CompanyIntegration::create([
+            'company_id' => $providerB->id,
+            'integration_type' => 'hirehop',
+            'api_key' => 'token-provider-b-BBBB',
+            'api_base_url' => 'https://myhirehop.com',
+        ]);
+
+        $brand = Brand::create(['name' => 'Brand '.uniqid()]);
+        $product = Product::create([
+            'brand_id' => $brand->id,
+            'model' => 'Shared '.uniqid(),
+            'psm_code' => 'PSM'.strtoupper(bin2hex(random_bytes(3))),
+            'is_verified' => 1,
+        ]);
+
+        Equipment::create([
+            'user_id' => $providerUserA->id,
+            'company_id' => $providerA->id,
+            'product_id' => $product->id,
+            'quantity' => 3,
+            'hirehop_stock_id' => null,
+            'rental_price' => 10,
+        ]);
+        Equipment::create([
+            'user_id' => $providerUserB->id,
+            'company_id' => $providerB->id,
+            'product_id' => $product->id,
+            'quantity' => 3,
+            'hirehop_stock_id' => null,
+            'rental_price' => 12,
+        ]);
+
+        $rentalJob = RentalJob::create([
+            'user_id' => $requester->id,
+            'name' => 'Multi provider',
+            'from_date' => now()->addDays(3)->toDateString(),
+            'to_date' => now()->addDays(6)->toDateString(),
+            'delivery_address' => '10 Delivery St',
+            'shipping_method' => 'deliver_to_me',
+            'status' => 'open',
+        ]);
+        $sjA = SupplyJob::create(['rental_job_id' => $rentalJob->id, 'provider_id' => $providerA->id, 'status' => 'pending']);
+        $sjB = SupplyJob::create(['rental_job_id' => $rentalJob->id, 'provider_id' => $providerB->id, 'status' => 'pending']);
+        SupplyJobProduct::create(['supply_job_id' => $sjA->id, 'product_id' => $product->id, 'required_quantity' => 1, 'offered_quantity' => 1]);
+        SupplyJobProduct::create(['supply_job_id' => $sjB->id, 'product_id' => $product->id, 'required_quantity' => 1, 'offered_quantity' => 1]);
+
+        $tokensByStock = [];
+        Http::preventStrayRequests();
+        Http::fake(function (Request $request) use (&$tokensByStock) {
+            $token = $request->header('X-TOKEN')[0] ?? '';
+            if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
+                return Http::response([
+                    $this->autocompleteContact(1, 10, 'Rita', 'Rita Co', 'rita@example.com'),
+                ], 200);
+            }
+            if (str_contains($request->url(), '/php_functions/job_save.php')) {
+                $jobId = str_contains($token, 'AAAA') ? 501 : 502;
+
+                return Http::response(['ID' => $jobId], 200);
+            }
+            if (str_contains($request->url(), '/modules/stock/save.php')) {
+                $stockId = str_contains($token, 'AAAA') ? 6001 : 6002;
+                $tokensByStock[(string) $stockId] = $token;
+
+                return Http::response(['rows' => [['data' => ['ID' => $stockId]]]], 200);
+            }
+            if (str_contains($request->url(), '/api/save_job.php')) {
+                return Http::response(['ID' => $request->data()['job'] ?? 0, 'items' => []], 200);
+            }
+
+            return Http::response(['error' => 'unexpected '.$request->url()], 500);
+        });
+
+        CreateHireHopJobFromRentalRequestJob::dispatchSync($rentalJob->id);
+
+        $sjA->refresh();
+        $sjB->refresh();
+        $this->assertSame(HireHopIntegrationService::SYNC_COMPLETED, $sjA->hirehop_sync_status);
+        $this->assertSame(HireHopIntegrationService::SYNC_COMPLETED, $sjB->hirehop_sync_status);
+        $this->assertSame('6001', Equipment::query()->where('company_id', $providerA->id)->where('product_id', $product->id)->value('hirehop_stock_id'));
+        $this->assertSame('6002', Equipment::query()->where('company_id', $providerB->id)->where('product_id', $product->id)->value('hirehop_stock_id'));
+        $this->assertSame('token-provider-a-AAAA', $tokensByStock['6001'] ?? null);
+        $this->assertSame('token-provider-b-BBBB', $tokensByStock['6002'] ?? null);
+    }
+
+    public function test_private_message_and_offer_requirements_create_separate_job_notes(): void
+    {
+        [$rentalJob, $supplyJob, $product, $requester] = $this->seedRentalWithNotes(
+            privateMessage: "Line one\nLine two",
+            offerRequirements: "Must include spare lamps",
+        );
+
+        $noteBodies = [];
+        Http::preventStrayRequests();
+        Http::fake(function (Request $request) use (&$noteBodies) {
+            if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
+                return Http::response([
+                    $this->autocompleteContact(5, 77, 'Rita', 'Rita Co', 'rita@example.com'),
+                ], 200);
+            }
+            if (str_contains($request->url(), '/php_functions/job_save.php')) {
+                $data = $request->data();
+                $details = (string) ($data['details'] ?? '');
+                $this->assertStringNotContainsString('Private message', $details);
+                $this->assertStringNotContainsString('Offer requirements', $details);
+                $this->assertStringNotContainsString('Line one', $details);
+                $this->assertStringNotContainsString('Must include spare lamps', $details);
+                $this->assertArrayNotHasKey('memo', $data);
+                $this->assertArrayNotHasKey('MEMO', $data);
+
+                return Http::response(['ID' => 701], 200);
+            }
+            if (str_contains($request->url(), '/php_functions/notes_save.php')) {
+                $this->assertTrue($request->hasHeader('X-TOKEN', self::TOKEN));
+                $contentType = (string) ($request->header('Content-Type')[0] ?? '');
+                $this->assertStringContainsString('application/json', $contentType);
+                $data = $request->data();
+                $this->assertSame(701, (int) ($data['main_id'] ?? 0));
+                $this->assertSame(1, (int) ($data['type'] ?? 0));
+                $this->assertSame(0, (int) ($data['id'] ?? -1));
+                $this->assertArrayHasKey('note', $data);
+                $this->assertNotSame('', trim((string) ($data['note'] ?? '')));
+                $this->assertStringContainsString('"note":', $request->body());
+                $this->assertArrayNotHasKey('note_type', $data);
+                $this->assertArrayNotHasKey('note_length', $data);
+                $this->assertArrayNotHasKey('note_kind', $data);
+                $noteBodies[] = (string) ($data['note'] ?? '');
+
+                return Http::response([
+                    'rows' => [[
+                        'id' => 1000 + count($noteBodies),
+                        'cells' => [
+                            'id' => 1000 + count($noteBodies),
+                            'note' => '<p>saved</p>',
+                            'job' => 701,
+                        ],
+                    ]],
+                ], 200);
+            }
+            if (str_contains($request->url(), '/api/save_job.php')) {
+                return Http::response(['ID' => 701, 'items' => []], 200);
+            }
+
+            return Http::response(['error' => 'unexpected '.$request->url()], 500);
+        });
+
+        CreateHireHopJobFromRentalRequestJob::dispatchSync($rentalJob->id);
+
+        $supplyJob->refresh();
+        $this->assertSame(HireHopIntegrationService::SYNC_COMPLETED, $supplyJob->hirehop_sync_status);
+        $this->assertCount(2, $noteBodies);
+        $this->assertSame("Line one\nLine two", $noteBodies[0]);
+        $this->assertSame('Must include spare lamps', $noteBodies[1]);
+        $this->assertTrue(
+            HireHopIntegrationService::noteAlreadyCreated(
+                (int) $supplyJob->id,
+                HireHopIntegrationLog::ACTION_CREATE_NOTE_PRIVATE_MESSAGE
+            )
+        );
+        $this->assertTrue(
+            HireHopIntegrationService::noteAlreadyCreated(
+                (int) $supplyJob->id,
+                HireHopIntegrationLog::ACTION_CREATE_NOTE_OFFER_REQUIREMENTS
+            )
+        );
+        $logged = HireHopIntegrationLog::query()
+            ->where('supply_job_id', $supplyJob->id)
+            ->where('action', HireHopIntegrationLog::ACTION_CREATE_NOTE_PRIVATE_MESSAGE)
+            ->where('status', HireHopIntegrationLog::STATUS_SUCCESS)
+            ->first();
+        $this->assertNotNull($logged);
+        $payload = $logged->request_payload;
+        $this->assertIsArray($payload);
+        $this->assertArrayNotHasKey('note', $payload);
+        $this->assertArrayNotHasKey('note_type', $payload);
+        $this->assertArrayNotHasKey('note_length', $payload);
+        $this->assertSame('private_message', $payload['note_kind'] ?? null);
+        $this->assertStringNotContainsString('Line one', json_encode($payload) ?: '');
+        $this->assertNotNull($product);
+        $this->assertNotNull($requester);
+    }
+
+    public function test_empty_private_message_and_offer_requirements_skip_notes(): void
+    {
+        [$rentalJob] = $this->seedRentalWithProvider(hirehop: true, mapped: true);
+        $rentalJob->update(['offer_requirements' => null, 'global_message' => 'Keep global only']);
+        $this->fakeSuccessfulHireHopFlow(jobId: 702);
+
+        CreateHireHopJobFromRentalRequestJob::dispatchSync($rentalJob->id);
+
+        Http::assertNotSent(fn (Request $r) => str_contains($r->url(), '/php_functions/notes_save.php'));
+        Http::assertSent(function (Request $r) {
+            if (!str_contains($r->url(), '/php_functions/job_save.php')) {
+                return false;
+            }
+            $details = (string) ($r->data()['details'] ?? '');
+
+            return str_contains($details, 'Global message: Keep global only')
+                && !str_contains($details, 'Private message')
+                && !str_contains($details, 'Offer requirements');
+        });
+    }
+
+    public function test_one_note_can_fail_while_other_succeeds_and_retry_skips_success(): void
+    {
+        [$rentalJob, $supplyJob] = $this->seedRentalWithNotes(
+            privateMessage: 'Secret for provider',
+            offerRequirements: 'Need overnight tech',
+        );
+
+        $noteCalls = 0;
+        Http::preventStrayRequests();
+        Http::fake(function (Request $request) use (&$noteCalls) {
+            if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
+                return Http::response([
+                    $this->autocompleteContact(5, 77, 'Rita', 'Rita Co', 'rita@example.com'),
+                ], 200);
+            }
+            if (str_contains($request->url(), '/php_functions/job_save.php')) {
+                return Http::response(['ID' => 703], 200);
+            }
+            if (str_contains($request->url(), '/php_functions/notes_save.php')) {
+                $noteCalls++;
+                $data = $request->data();
+                $this->assertArrayHasKey('note', $data);
+                $this->assertArrayNotHasKey('note_type', $data);
+                $this->assertArrayNotHasKey('note_length', $data);
+                $note = (string) ($data['note'] ?? '');
+                if ($note === 'Secret for provider') {
+                    return Http::response([
+                        'rows' => [['id' => 11, 'cells' => ['id' => 11, 'job' => 703]]],
+                    ], 200);
+                }
+
+                return Http::response(['error' => 321], 200);
+            }
+            if (str_contains($request->url(), '/api/save_job.php')) {
+                return Http::response(['ID' => 703, 'items' => []], 200);
+            }
+
+            return Http::response(['error' => 'unexpected '.$request->url()], 500);
+        });
+
+        CreateHireHopJobFromRentalRequestJob::dispatchSync($rentalJob->id);
+
+        $supplyJob->refresh();
+        $this->assertSame('703', $supplyJob->hirehop_job_id);
+        $this->assertSame(HireHopIntegrationService::SYNC_PARTIALLY_COMPLETED, $supplyJob->hirehop_sync_status);
+        $this->assertSame(2, $noteCalls);
+        $this->assertTrue(
+            HireHopIntegrationService::noteAlreadyCreated(
+                (int) $supplyJob->id,
+                HireHopIntegrationLog::ACTION_CREATE_NOTE_PRIVATE_MESSAGE
+            )
+        );
+        $this->assertFalse(
+            HireHopIntegrationService::noteAlreadyCreated(
+                (int) $supplyJob->id,
+                HireHopIntegrationLog::ACTION_CREATE_NOTE_OFFER_REQUIREMENTS
+            )
+        );
+
+        $retryNoteTypes = [];
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::preventStrayRequests();
+        Http::fake(function (Request $request) use (&$retryNoteTypes) {
+            if (str_contains($request->url(), '/php_functions/notes_save.php')) {
+                $note = (string) ($request->data()['note'] ?? '');
+                if ($note === 'Secret for provider') {
+                    $retryNoteTypes[] = 'private';
+                } elseif ($note === 'Need overnight tech') {
+                    $retryNoteTypes[] = 'offer';
+                }
+
+                return Http::response([
+                    'rows' => [['id' => 22, 'cells' => ['id' => 22, 'job' => 703]]],
+                ], 200);
+            }
+            if (str_contains($request->url(), '/api/save_job.php')) {
+                return Http::response(['ID' => 703, 'items' => []], 200);
+            }
+
+            return Http::response(['error' => 'unexpected '.$request->url()], 500);
+        });
+
+        CreateHireHopJobFromRentalRequestJob::dispatchSync($rentalJob->id);
+
+        $supplyJob->refresh();
+        $this->assertSame(['offer'], $retryNoteTypes);
+        $this->assertSame(HireHopIntegrationService::SYNC_COMPLETED, $supplyJob->hirehop_sync_status);
+        $this->assertSame('703', $supplyJob->fresh()->hirehop_job_id);
+    }
+
+    public function test_note_timeout_does_not_blindly_retry_create(): void
+    {
+        [$rentalJob, $supplyJob] = $this->seedRentalWithNotes(
+            privateMessage: 'Sensitive private text',
+            offerRequirements: null,
+        );
+
+        Http::preventStrayRequests();
+        Http::fake(function (Request $request) {
+            if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
+                return Http::response([
+                    $this->autocompleteContact(5, 77, 'Rita', 'Rita Co', 'rita@example.com'),
+                ], 200);
+            }
+            if (str_contains($request->url(), '/php_functions/job_save.php')) {
+                return Http::response(['ID' => 704], 200);
+            }
+            if (str_contains($request->url(), '/php_functions/notes_save.php')) {
+                throw new \Illuminate\Http\Client\ConnectionException('Connection timed out');
+            }
+            if (str_contains($request->url(), '/api/save_job.php')) {
+                return Http::response(['ID' => 704, 'items' => []], 200);
+            }
+
+            return Http::response(['error' => 'unexpected '.$request->url()], 500);
+        });
+
+        CreateHireHopJobFromRentalRequestJob::dispatchSync($rentalJob->id);
+
+        $supplyJob->refresh();
+        $this->assertSame('704', $supplyJob->hirehop_job_id);
+        $this->assertStringContainsString('note_creation_uncertain', (string) json_encode($supplyJob->hirehop_products_missing));
+
+        $retryNotes = 0;
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::preventStrayRequests();
+        Http::fake(function (Request $request) use (&$retryNotes) {
+            if (str_contains($request->url(), '/php_functions/notes_save.php')) {
+                $retryNotes++;
+
+                return Http::response(['rows' => ['id' => 33]], 200);
+            }
+            if (str_contains($request->url(), '/api/save_job.php')) {
+                return Http::response(['ID' => 704, 'items' => []], 200);
+            }
+
+            return Http::response(['error' => 'unexpected '.$request->url()], 500);
+        });
+
+        CreateHireHopJobFromRentalRequestJob::dispatchSync($rentalJob->id);
+
+        $this->assertSame(0, $retryNotes);
+        $this->assertSame('704', $supplyJob->fresh()->hirehop_job_id);
     }
 
     public function test_invalid_api_credentials_are_recorded_without_removing_psm_job(): void
@@ -517,6 +1086,57 @@ class HireHopRentalJobCreationTest extends TestCase
             $supplyJob->fresh()->hirehop_sync_status
         );
         $this->assertNull($supplyJob->fresh()->hirehop_job_id);
+    }
+
+    public function test_stale_processing_without_job_id_becomes_requires_investigation(): void
+    {
+        [$rentalJob, $supplyJob] = $this->seedRentalWithProvider(hirehop: true, mapped: true);
+        $supplyJob->update([
+            'hirehop_sync_status' => HireHopIntegrationService::SYNC_PROCESSING,
+            'hirehop_job_id' => null,
+            'hirehop_last_sync_attempt_at' => now()->subSeconds(301),
+        ]);
+        Http::preventStrayRequests();
+        Http::fake();
+
+        CreateHireHopJobFromRentalRequestJob::dispatchSync($rentalJob->id);
+
+        Http::assertNothingSent();
+        $supplyJob->refresh();
+        $this->assertSame(
+            HireHopIntegrationService::SYNC_REQUIRES_INVESTIGATION,
+            $supplyJob->hirehop_sync_status
+        );
+        $this->assertNull($supplyJob->hirehop_job_id);
+        $this->assertStringContainsString('uncertain', (string) $supplyJob->hirehop_sync_error);
+    }
+
+    public function test_retry_dispatch_can_target_single_supply_job(): void
+    {
+        [$rentalJob, $supplyJob] = $this->seedRentalWithProvider(hirehop: true, mapped: true);
+        $other = SupplyJob::create([
+            'rental_job_id' => $rentalJob->id,
+            'provider_id' => $supplyJob->provider_id,
+            'status' => 'pending',
+            'hirehop_sync_status' => HireHopIntegrationService::SYNC_FAILED,
+            'hirehop_sync_error' => 'should not be touched',
+        ]);
+
+        $supplyJob->update([
+            'hirehop_sync_status' => HireHopIntegrationService::SYNC_FAILED,
+            'hirehop_sync_error' => 'retry me',
+        ]);
+
+        $this->fakeSuccessfulHireHopFlow(jobId: 777, clientId: 77);
+
+        CreateHireHopJobFromRentalRequestJob::dispatchSync($rentalJob->id, $supplyJob->id);
+
+        $this->assertSame('777', $supplyJob->fresh()->hirehop_job_id);
+        $this->assertSame(
+            HireHopIntegrationService::SYNC_FAILED,
+            $other->fresh()->hirehop_sync_status
+        );
+        $this->assertSame('should not be touched', $other->fresh()->hirehop_sync_error);
     }
 
     public function test_partial_product_sync_and_retry_skips_already_synced_products(): void
@@ -913,6 +1533,31 @@ class HireHopRentalJobCreationTest extends TestCase
         return [$rentalJob, $supplyJob, $productA, $provider, $requester];
     }
 
+    /**
+     * @return array{0: RentalJob, 1: SupplyJob, 2: Product, 3: User}
+     */
+    private function seedRentalWithNotes(?string $privateMessage, ?string $offerRequirements): array
+    {
+        [$rentalJob, $supplyJob, $product] = $this->seedRentalWithProvider(hirehop: true, mapped: true);
+        $rentalJob->update([
+            'offer_requirements' => $offerRequirements,
+            'global_message' => 'Visible global message',
+        ]);
+
+        if ($privateMessage !== null && trim($privateMessage) !== '') {
+            $requester = User::query()->findOrFail($rentalJob->user_id);
+            RentalJobComment::create([
+                'rental_job_id' => $rentalJob->id,
+                'supply_job_id' => $supplyJob->id,
+                'sender_id' => $requester->id,
+                'message' => $privateMessage,
+                'is_private' => true,
+            ]);
+        }
+
+        return [$rentalJob->fresh(), $supplyJob->fresh(), $product, User::query()->findOrFail($rentalJob->user_id)];
+    }
+
     private function fakeSuccessfulHireHopFlow(int $jobId = 901, int $clientId = 77): void
     {
         Http::preventStrayRequests();
@@ -931,6 +1576,9 @@ class HireHopRentalJobCreationTest extends TestCase
                 $this->assertNotEmpty($data['client_ref'] ?? null);
 
                 return Http::response(['ID' => $jobId], 200);
+            }
+            if (str_contains($request->url(), '/php_functions/notes_save.php')) {
+                return Http::response(['rows' => ['id' => 1]], 200);
             }
             if (str_contains($request->url(), '/api/save_job.php')) {
                 $data = $request->data();

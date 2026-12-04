@@ -22,6 +22,12 @@ return [
     'stock_list_path' => '/modules/stock/asset_assign_list.php',
 
     /*
+    | Create / update hire-stock catalogue items (documented hire-stock save).
+    | ID=0 creates a new item; TITLE is required for create.
+    */
+    'stock_save_path' => '/modules/stock/save.php',
+
+    /*
     | Confirmed HireHop API Documentation endpoints used by rental-job sync.
     | https://www.hirehop.com/api_documentation/
     */
@@ -45,6 +51,17 @@ return [
     'job_save_contact_path' => '/php_functions/job_save_contact.php',
 
     'job_save_path' => '/php_functions/job_save.php',
+
+    /*
+    | Create / edit notes via POST /php_functions/notes_save.php.
+    | Compulsory body fields: main_id, type, id (0=create), note.
+    | type=1 is Job — verified from HireHop lang en-US.js "types"[1]="Job"
+    | and notes_list/invoice docs (1=job, 6=project).
+    | https://www.hirehop.com/api_documentation/ — Save note(s)
+    */
+    'notes_save_path' => '/php_functions/notes_save.php',
+
+    'notes_job_type' => 1,
 
     /*
     | Creates/updates a job and can add hire/sales/labour items in one call.
