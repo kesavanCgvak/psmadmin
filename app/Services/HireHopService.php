@@ -63,7 +63,11 @@ class HireHopService
 
     private string $notesSavePath;
 
+    private string $notesListPath;
+
     private int $notesJobType;
+
+    private string $jobDataPath;
 
     private string $saveJobPath;
 
@@ -124,7 +128,13 @@ class HireHopService
         $this->notesSavePath = $this->normalizePath(
             (string) config('hirehop.notes_save_path', '/php_functions/notes_save.php')
         );
+        $this->notesListPath = $this->normalizePath(
+            (string) config('hirehop.notes_list_path', '/php_functions/notes_list.php')
+        );
         $this->notesJobType = max(1, (int) config('hirehop.notes_job_type', 1));
+        $this->jobDataPath = $this->normalizePath(
+            (string) config('hirehop.job_data_path', '/api/job_data.php')
+        );
         $this->saveJobPath = $this->normalizePath(
             (string) config('hirehop.save_job_path', '/api/save_job.php')
         );
@@ -429,7 +439,8 @@ class HireHopService
         }
 
         // PRICE_TYPE* only when explicitly provided with verified HireHop semantics.
-        // CATEGORY_ID only when a verified HireHop category mapping is supplied (never a raw PSM category id).
+        // CATEGORY_ID only when a verified HireHop category is supplied (never a raw
+        // PSM category id). Live stock/save returns error 3 without a valid category.
         foreach ([
             'PRICE_TYPE1',
             'PRICE_TYPE2',
@@ -438,8 +449,10 @@ class HireHopService
             'CATEGORY_ID',
             'VAT_RATE',
             'NO_SHORTFALL',
+            'MARKETING_ID',
             'MARKETING_PRICE',
             'EXCLUDE_FROM_WEBSHOP',
+            'IMAGE_ID',
         ] as $key) {
             if (!array_key_exists($key, $fields) || $fields[$key] === null || $fields[$key] === '') {
                 continue;
@@ -468,11 +481,10 @@ class HireHopService
     /**
      * Create a HireHop job note via POST /php_functions/notes_save.php.
      *
-     * Documented fields only: main_id, type, id, note.
-     * type=1 is Job in HireHop lang "types" (index 1) and notes_list/invoice docs.
-     * Uses JSON body — same transport as working job_save. Live form-urlencoded
-     * posts returned error 321 ("Note field empty") despite a non-empty client-side
-     * note, indicating notes_save was not reading the form body.
+     * Live HireHop accepts uppercase keys (MAIN_ID, TYPE, ID, NOTE). Lowercase
+     * `note` returns error 321 ("Note field empty") even when the body is present;
+     * lowercase main_id/type are ignored (MAIN_ID/TYPE stay 0). TYPE=1 is Job
+     * (HireHop lang "types"[1] and notes docs). JSON transport matches working writes.
      *
      * @return array{note_id: string, payload: array<string, mixed>}
      */
@@ -490,10 +502,10 @@ class HireHopService
         }
 
         $body = [
-            'main_id' => (int) $canonicalJobId,
-            'type' => $this->notesJobType,
-            'id' => 0,
-            'note' => $note,
+            'MAIN_ID' => (int) $canonicalJobId,
+            'TYPE' => $this->notesJobType,
+            'ID' => 0,
+            'NOTE' => $note,
         ];
 
         $this->logOutgoingNoteCreateDiagnostics($body);
@@ -521,6 +533,119 @@ class HireHopService
             'note_id' => $noteId,
             'payload' => $payload,
         ];
+    }
+
+    /**
+     * List notes for a HireHop record (documented GET /php_functions/notes_list.php).
+     * type=1 is Job (HireHop lang types[1] and notes docs).
+     *
+     * @return array{notes: list<array{id: string, note: ?string, job: ?string}>, payload: array<string, mixed>}
+     */
+    public function listNotes(string $mainId, ?int $type = null, int $page = 1, int $rows = 50): array
+    {
+        $canonicalMainId = self::canonicalStockId($mainId);
+        if ($canonicalMainId === null || $canonicalMainId === '0') {
+            throw new HireHopApiException('Invalid HireHop main_id for notes list.', 422, 'INVALID_JOB_ID');
+        }
+
+        $payload = $this->request('GET', $this->notesListPath, [
+            'main_id' => (int) $canonicalMainId,
+            'type' => $type ?? $this->notesJobType,
+            'page' => max(1, $page),
+            'rows' => max(25, min(500, $rows)),
+            'sord' => 'desc',
+            'sidx' => 'CREATE_DATE',
+        ], null, true);
+
+        $notes = [];
+        // Documented shape uses rows[]; live account also returns data[].
+        $rowsPayload = $payload['rows'] ?? ($payload['data'] ?? null);
+        if (is_array($rowsPayload)) {
+            $list = array_is_list($rowsPayload) ? $rowsPayload : [$rowsPayload];
+            foreach ($list as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $cells = is_array($row['cells'] ?? null) ? $row['cells'] : $row;
+                $id = $this->scalarId(
+                    $row['id']
+                        ?? ($row['ID'] ?? null)
+                        ?? ($cells['id'] ?? null)
+                        ?? ($cells['ID'] ?? null)
+                );
+                if ($id === null) {
+                    continue;
+                }
+                $notes[] = [
+                    'id' => $id,
+                    'note' => $this->text($cells['note'] ?? ($cells['NOTE'] ?? null)),
+                    'job' => $this->scalarId(
+                        $cells['job']
+                            ?? ($cells['JOB'] ?? null)
+                            ?? ($cells['MAIN_ID'] ?? null)
+                            ?? ($row['MAIN_ID'] ?? null)
+                    ),
+                ];
+            }
+        }
+
+        return [
+            'notes' => $notes,
+            'payload' => $payload,
+        ];
+    }
+
+    /**
+     * List HireHop categories via GET /php_functions/categories_list.php.
+     *
+     * @return array{categories: list<array{id: string, name: string, is_stock: bool, is_labour: bool, is_consumable: bool}>, payload: array<string, mixed>}
+     */
+    public function listCategories(): array
+    {
+        $payload = $this->request('GET', '/php_functions/categories_list.php', [], null, true);
+        $rows = $payload['data'] ?? ($payload['rows'] ?? null);
+        $categories = [];
+        if (is_array($rows)) {
+            $list = array_is_list($rows) ? $rows : [$rows];
+            foreach ($list as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $id = $this->scalarId($row['ID'] ?? ($row['id'] ?? null));
+                if ($id === null || $id === '0') {
+                    continue;
+                }
+                $categories[] = [
+                    'id' => $id,
+                    'name' => (string) ($this->text($row['NAME'] ?? ($row['name'] ?? null)) ?? ''),
+                    'is_stock' => (int) ($row['IS_STOCK'] ?? 0) === 1,
+                    'is_labour' => (int) ($row['IS_LABOUR'] ?? 0) === 1,
+                    'is_consumable' => (int) ($row['IS_CONSUMABLE'] ?? 0) === 1,
+                ];
+            }
+        }
+
+        return [
+            'categories' => $categories,
+            'payload' => $payload,
+        ];
+    }
+
+    /**
+     * Read a HireHop job via documented GET /api/job_data.php.
+     *
+     * @return array<string, mixed>
+     */
+    public function getJobData(string $jobId): array
+    {
+        $canonicalJobId = self::canonicalStockId($jobId);
+        if ($canonicalJobId === null || $canonicalJobId === '0') {
+            throw new HireHopApiException('Invalid HireHop job ID.', 422, 'INVALID_JOB_ID');
+        }
+
+        return $this->request('GET', $this->jobDataPath, [
+            'job' => (int) $canonicalJobId,
+        ], null, true);
     }
 
     /**
@@ -1158,17 +1283,17 @@ class HireHopService
      */
     private function logOutgoingNoteCreateDiagnostics(array $body): void
     {
-        $note = (string) ($body['note'] ?? '');
+        $note = (string) ($body['NOTE'] ?? ($body['note'] ?? ''));
         Log::info('HireHop note create outgoing request diagnostics', [
             'company_id' => $this->companyId,
             'endpoint' => $this->notesSavePath,
             'content_type' => 'application/json',
-            'main_id' => $body['main_id'] ?? null,
-            'type' => $body['type'] ?? null,
-            'id' => $body['id'] ?? null,
+            'main_id' => $body['MAIN_ID'] ?? ($body['main_id'] ?? null),
+            'type' => $body['TYPE'] ?? ($body['type'] ?? null),
+            'id' => $body['ID'] ?? ($body['id'] ?? null),
             'note_empty' => trim($note) === '',
             'note_length' => strlen($note),
-            'has_note_key' => array_key_exists('note', $body),
+            'has_note_key' => array_key_exists('NOTE', $body) || array_key_exists('note', $body),
             'parameter_names' => array_keys($body),
             'parameter_value_kinds' => $this->bodyValueKinds($body),
         ]);
@@ -1324,23 +1449,28 @@ class HireHopService
     }
 
     /**
-     * Extract associated job ID from notes_save response (rows[0].cells.job) when present.
+     * Extract associated job ID from notes_save response when present.
+     * Live flat responses expose MAIN_ID; documented list shape uses cells.job.
      */
     private function noteJobIdFromSavePayload(array $payload): ?string
     {
         $first = $this->firstNoteRow($payload);
-        if ($first === null) {
-            return null;
+        if ($first !== null) {
+            $cells = is_array($first['cells'] ?? null) ? $first['cells'] : null;
+            $fromRow = $this->scalarId(
+                $cells['job']
+                    ?? ($cells['JOB'] ?? null)
+                    ?? ($cells['MAIN_ID'] ?? null)
+                    ?? ($first['job'] ?? null)
+                    ?? ($first['JOB'] ?? null)
+                    ?? ($first['MAIN_ID'] ?? null)
+            );
+            if ($fromRow !== null && $fromRow !== '0') {
+                return $fromRow;
+            }
         }
 
-        $cells = is_array($first['cells'] ?? null) ? $first['cells'] : null;
-
-        return $this->scalarId(
-            $cells['job']
-                ?? ($cells['JOB'] ?? null)
-                ?? ($first['job'] ?? null)
-                ?? ($first['JOB'] ?? null)
-        );
+        return $this->scalarId($payload['MAIN_ID'] ?? ($payload['main_id'] ?? ($payload['JOB'] ?? ($payload['job'] ?? null))));
     }
 
     /**

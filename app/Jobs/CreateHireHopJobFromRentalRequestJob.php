@@ -1095,7 +1095,7 @@ class CreateHireHopJobFromRentalRequestJob
                 continue;
             }
 
-            // Actual API body uses documented fields only (main_id/type/id/note).
+                    // Actual API body uses live-accepted keys MAIN_ID/TYPE/ID/NOTE.
             // Logs must never include note content — keep metadata separate.
             $noteText = $body;
             $safeMeta = [

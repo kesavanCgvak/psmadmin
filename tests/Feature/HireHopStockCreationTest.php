@@ -263,14 +263,14 @@ class HireHopStockCreationTest extends TestCase
                 && $request->method() === 'POST'
                 && $request->hasHeader('X-TOKEN', self::TOKEN)
                 && str_contains((string) ($request->header('Content-Type')[0] ?? ''), 'application/json')
-                && str_contains($raw, '"main_id":6')
-                && str_contains($raw, '"type":1')
-                && str_contains($raw, '"id":0')
-                && str_contains($raw, '"note":')
-                && (int) ($data['main_id'] ?? 0) === 6
-                && (int) ($data['type'] ?? 0) === 1
-                && (int) ($data['id'] ?? -1) === 0
-                && ($data['note'] ?? null) === "Hello\nWorld"
+                && str_contains($raw, '"MAIN_ID":6')
+                && str_contains($raw, '"TYPE":1')
+                && str_contains($raw, '"ID":0')
+                && str_contains($raw, '"NOTE":')
+                && (int) ($data['MAIN_ID'] ?? 0) === 6
+                && (int) ($data['TYPE'] ?? 0) === 1
+                && (int) ($data['ID'] ?? -1) === 0
+                && ($data['NOTE'] ?? null) === "Hello\nWorld"
                 && !array_key_exists('note_type', $data)
                 && !array_key_exists('note_length', $data);
         });
@@ -310,8 +310,8 @@ class HireHopStockCreationTest extends TestCase
             }
             $raw = $request->body();
 
-            return str_contains($raw, '"id":0')
-                && ($request->data()['note'] ?? '') !== ''
+            return str_contains($raw, '"ID":0')
+                && ($request->data()['NOTE'] ?? '') !== ''
                 && str_contains((string) ($request->header('Content-Type')[0] ?? ''), 'application/json');
         });
     }

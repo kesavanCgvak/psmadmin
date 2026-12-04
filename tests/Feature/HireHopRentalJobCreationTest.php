@@ -759,16 +759,16 @@ class HireHopRentalJobCreationTest extends TestCase
                 $contentType = (string) ($request->header('Content-Type')[0] ?? '');
                 $this->assertStringContainsString('application/json', $contentType);
                 $data = $request->data();
-                $this->assertSame(701, (int) ($data['main_id'] ?? 0));
-                $this->assertSame(1, (int) ($data['type'] ?? 0));
-                $this->assertSame(0, (int) ($data['id'] ?? -1));
-                $this->assertArrayHasKey('note', $data);
-                $this->assertNotSame('', trim((string) ($data['note'] ?? '')));
-                $this->assertStringContainsString('"note":', $request->body());
+                $this->assertSame(701, (int) ($data['MAIN_ID'] ?? 0));
+                $this->assertSame(1, (int) ($data['TYPE'] ?? 0));
+                $this->assertSame(0, (int) ($data['ID'] ?? -1));
+                $this->assertArrayHasKey('NOTE', $data);
+                $this->assertNotSame('', trim((string) ($data['NOTE'] ?? '')));
+                $this->assertStringContainsString('"NOTE":', $request->body());
                 $this->assertArrayNotHasKey('note_type', $data);
                 $this->assertArrayNotHasKey('note_length', $data);
                 $this->assertArrayNotHasKey('note_kind', $data);
-                $noteBodies[] = (string) ($data['note'] ?? '');
+                $noteBodies[] = (string) ($data['NOTE'] ?? '');
 
                 return Http::response([
                     'rows' => [[
@@ -866,10 +866,10 @@ class HireHopRentalJobCreationTest extends TestCase
             if (str_contains($request->url(), '/php_functions/notes_save.php')) {
                 $noteCalls++;
                 $data = $request->data();
-                $this->assertArrayHasKey('note', $data);
+                $this->assertArrayHasKey('NOTE', $data);
                 $this->assertArrayNotHasKey('note_type', $data);
                 $this->assertArrayNotHasKey('note_length', $data);
-                $note = (string) ($data['note'] ?? '');
+                $note = (string) ($data['NOTE'] ?? '');
                 if ($note === 'Secret for provider') {
                     return Http::response([
                         'rows' => [['id' => 11, 'cells' => ['id' => 11, 'job' => 703]]],
@@ -909,7 +909,7 @@ class HireHopRentalJobCreationTest extends TestCase
         Http::preventStrayRequests();
         Http::fake(function (Request $request) use (&$retryNoteTypes) {
             if (str_contains($request->url(), '/php_functions/notes_save.php')) {
-                $note = (string) ($request->data()['note'] ?? '');
+                $note = (string) ($request->data()['NOTE'] ?? '');
                 if ($note === 'Secret for provider') {
                     $retryNoteTypes[] = 'private';
                 } elseif ($note === 'Need overnight tech') {

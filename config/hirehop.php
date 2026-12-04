@@ -54,14 +54,17 @@ return [
 
     /*
     | Create / edit notes via POST /php_functions/notes_save.php.
-    | Compulsory body fields: main_id, type, id (0=create), note.
-    | type=1 is Job — verified from HireHop lang en-US.js "types"[1]="Job"
-    | and notes_list/invoice docs (1=job, 6=project).
+    | Live API requires uppercase JSON keys: MAIN_ID, TYPE, ID (0=create), NOTE.
+    | Lowercase `note` yields error 321. TYPE=1 is Job (lang types[1]="Job").
     | https://www.hirehop.com/api_documentation/ — Save note(s)
     */
     'notes_save_path' => '/php_functions/notes_save.php',
 
+    'notes_list_path' => '/php_functions/notes_list.php',
+
     'notes_job_type' => 1,
+
+    'job_data_path' => '/api/job_data.php',
 
     /*
     | Creates/updates a job and can add hire/sales/labour items in one call.
