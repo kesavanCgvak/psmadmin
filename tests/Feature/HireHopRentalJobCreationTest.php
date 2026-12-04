@@ -54,9 +54,13 @@ class HireHopRentalJobCreationTest extends TestCase
             'hirehop.contacts_list_rows' => 25,
             'hirehop.processing_lock_seconds' => 300,
             'hirehop.retry_delay_ms' => 0,
+            'hirehop.retry_max_delay_ms' => 0,
+            'hirehop.max_retries' => 3,
             'hirehop.list_cache_seconds' => 0,
+            'hirehop.categories_cache_seconds' => 0,
             'hirehop.max_requests_per_minute' => 1000,
             'hirehop.max_requests_per_second' => 1000,
+            'hirehop.rate_wait_timeout_seconds' => 1,
         ]);
 
         $this->ensureTestingSchema();
