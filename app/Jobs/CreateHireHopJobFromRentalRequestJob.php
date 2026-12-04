@@ -951,11 +951,26 @@ class CreateHireHopJobFromRentalRequestJob
 
             $appendStep('HireHop error: '.$message);
 
+            $errorContext = $e instanceof HireHopApiException
+                ? array_filter([
+                    'error_code' => $e->errorCode(),
+                    'http_status' => $e->httpStatus(),
+                    'hirehop_error_code' => $e->context()['hirehop_error_code'] ?? null,
+                    'x_request_count' => $e->context()['x_request_count'] ?? null,
+                    'x_rate_limit_available' => $e->context()['x_rate_limit_available'] ?? null,
+                    'retry_attempt' => $e->context()['retry_attempt'] ?? null,
+                    'delay_ms' => $e->context()['delay_ms'] ?? null,
+                    'endpoint' => $e->context()['endpoint'] ?? null,
+                ], static fn ($v) => $v !== null && $v !== '')
+                : null;
+
             $ilog->log(
                 HireHopIntegrationLog::ACTION_API_ERROR,
                 HireHopIntegrationLog::STATUS_FAILED,
-                null,
-                null,
+                is_array($errorContext) && isset($errorContext['endpoint'])
+                    ? $service->getBaseUrlForLogging().(string) $errorContext['endpoint']
+                    : null,
+                $errorContext,
                 null,
                 $message,
                 $jobId,

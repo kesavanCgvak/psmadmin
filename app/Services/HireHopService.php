@@ -669,12 +669,28 @@ class HireHopService
             $query['doc_type'] = $resolvedDocType;
         }
 
-        $payload = $this->request('GET', $this->categoriesListPath, $query, null, true);
+        $cacheSeconds = max(0, (int) config('hirehop.categories_cache_seconds', 120));
+        $cacheKey = $this->cacheKey('categories', [$resolvedDocType]);
+        if ($cacheSeconds > 0) {
+            $cached = Cache::get($cacheKey);
+            if (is_array($cached) && isset($cached['categories'], $cached['payload'])
+                && is_array($cached['categories']) && is_array($cached['payload'])
+            ) {
+                return $cached;
+            }
+        }
 
-        return [
+        $payload = $this->request('GET', $this->categoriesListPath, $query, null, true);
+        $result = [
             'categories' => $this->categoriesFromListPayload($payload),
             'payload' => $payload,
         ];
+
+        if ($cacheSeconds > 0) {
+            Cache::put($cacheKey, $result, $cacheSeconds);
+        }
+
+        return $result;
     }
 
     /**
@@ -882,6 +898,12 @@ class HireHopService
     }
 
     /**
+     * Central HireHop HTTP entry point with rate-limit awareness and controlled retries.
+     *
+     * Rate-limit responses (HTTP 429 / HireHop error 327) are retried for GET and POST —
+     * HireHop rejected the call, so create endpoints will not have written a record.
+     * Network/timeouts retry for GET only (idempotent). Auth and validation errors never retry.
+     *
      * @param  array<string, mixed>  $query
      * @param  array<string, mixed>|null  $body
      * @return array<string, mixed>
@@ -894,147 +916,323 @@ class HireHopService
         bool $allowRetry = false,
         bool $asForm = false,
     ): array {
-        $this->acquireSlot();
-
         $method = strtoupper($method);
         $url = $this->baseUrl.$path;
-        Log::debug('HireHop API request', [
-            'company_id' => $this->companyId,
-            'method' => $method,
-            'url' => $url,
-            'query' => $query,
-            'has_body' => $body !== null,
-            'body_encoding' => $asForm ? 'form' : 'json',
-            'content_type' => $asForm ? 'application/x-www-form-urlencoded' : 'application/json',
-            'body_keys' => is_array($body) ? array_keys($body) : [],
-            'body_value_kinds' => is_array($body) ? $this->bodyValueKinds($body) : [],
-            'attempt' => $allowRetry ? 1 : 2,
-        ]);
+        $maxAttempts = max(1, (int) config('hirehop.max_retries', 3));
+        $attempt = 0;
+        $lastException = null;
 
-        try {
-            $pending = Http::timeout($this->timeout)
-                ->withHeaders([
-                    'X-TOKEN' => $this->token,
-                    'Accept' => 'application/json',
-                ]);
+        while ($attempt < $maxAttempts) {
+            $attempt++;
+            $this->acquireSlot();
 
-            if ($method === 'POST') {
-                $pending = $asForm ? $pending->asForm() : $pending->asJson();
-                $response = $pending->post($this->urlWithQuery($url, $query), $body ?? []);
-            } else {
-                $response = $pending->get($url, $query);
-            }
-        } catch (ConnectionException $e) {
-            Log::debug('HireHop API request failed', [
+            Log::debug('HireHop API request', [
                 'company_id' => $this->companyId,
                 'method' => $method,
+                'endpoint' => $path,
                 'url' => $url,
                 'query' => $query,
-                'error' => $this->redact($e->getMessage()),
+                'has_body' => $body !== null,
+                'body_encoding' => $asForm ? 'form' : 'json',
+                'content_type' => $asForm ? 'application/x-www-form-urlencoded' : 'application/json',
+                'body_keys' => is_array($body) ? array_keys($body) : [],
+                'body_value_kinds' => is_array($body) ? $this->bodyValueKinds($body) : [],
+                'retry_attempt' => $attempt,
+                'max_attempts' => $maxAttempts,
             ]);
-            $this->logFailure($path, null, 'network');
-            throw new HireHopApiException(
-                'HireHop request failed due to a network or timeout issue.',
-                422,
-                'NETWORK_TIMEOUT'
-            );
-        }
 
-        Log::debug('HireHop API response', [
-            'company_id' => $this->companyId,
-            'method' => $method,
-            'url' => $url,
-            'query' => $query,
-            'status' => $response->status(),
-            'x_request_count' => $response->header('X-Request-Count'),
-            'x_rate_limit_available' => $response->header('X-RateLimit-Available'),
-            'body' => $this->redact($response->body()),
-        ]);
+            try {
+                $pending = Http::timeout($this->timeout)
+                    ->withHeaders([
+                        'X-TOKEN' => $this->token,
+                        'Accept' => 'application/json',
+                    ]);
 
-        try {
-            return $this->interpret($response, $path);
-        } catch (HireHopApiException $e) {
-            if ($allowRetry && $method === 'GET' && $e->retryable()) {
-                $this->pause();
+                if ($method === 'POST') {
+                    $pending = $asForm ? $pending->asForm() : $pending->asJson();
+                    $response = $pending->post($this->urlWithQuery($url, $query), $body ?? []);
+                } else {
+                    $response = $pending->get($url, $query);
+                }
+            } catch (ConnectionException $e) {
+                $networkException = new HireHopApiException(
+                    'HireHop request failed due to a network or timeout issue.',
+                    422,
+                    'NETWORK_TIMEOUT',
+                    $method === 'GET' && $allowRetry,
+                    [
+                        'endpoint' => $path,
+                        'retry_attempt' => $attempt,
+                    ]
+                );
+                $this->logApiOutcome(
+                    $path,
+                    null,
+                    null,
+                    null,
+                    null,
+                    $attempt,
+                    null,
+                    'network',
+                    'failed',
+                    $this->redact($e->getMessage()),
+                );
 
-                return $this->request($method, $path, $query, $body, false);
+                if ($this->shouldRetry($networkException, $method, $allowRetry, $attempt, $maxAttempts)) {
+                    $delayMs = $this->computeRetryDelayMs($attempt, null);
+                    $this->logRetry($path, $attempt, $delayMs, 'network');
+                    $this->sleepMs($delayMs);
+                    $lastException = $networkException;
+
+                    continue;
+                }
+
+                throw $networkException;
             }
 
-            throw $e;
+            $xRequestCount = $this->headerValue($response, 'X-Request-Count');
+            $xRateLimitAvailable = $this->headerValue($response, 'X-RateLimit-Available');
+
+            Log::debug('HireHop API response', [
+                'company_id' => $this->companyId,
+                'method' => $method,
+                'endpoint' => $path,
+                'url' => $url,
+                'query' => $query,
+                'http_status' => $response->status(),
+                'x_request_count' => $xRequestCount,
+                'x_rate_limit_available' => $xRateLimitAvailable,
+                'retry_attempt' => $attempt,
+                'body' => $this->redact($response->body()),
+            ]);
+
+            try {
+                $payload = $this->interpret($response, $path, $xRequestCount, $xRateLimitAvailable, $attempt);
+                $this->logApiOutcome(
+                    $path,
+                    $response->status(),
+                    null,
+                    $xRequestCount,
+                    $xRateLimitAvailable,
+                    $attempt,
+                    null,
+                    null,
+                    'success',
+                );
+
+                return $payload;
+            } catch (HireHopApiException $e) {
+                $lastException = $e->withContext([
+                    'endpoint' => $path,
+                    'retry_attempt' => $attempt,
+                    'x_request_count' => $xRequestCount,
+                    'x_rate_limit_available' => $xRateLimitAvailable,
+                ]);
+
+                if (!$this->shouldRetry($lastException, $method, $allowRetry, $attempt, $maxAttempts)) {
+                    throw $lastException;
+                }
+
+                $delayMs = $this->computeRetryDelayMs($attempt, $xRateLimitAvailable);
+                $this->logRetry($path, $attempt, $delayMs, (string) ($lastException->errorCode() ?? 'retryable'));
+                $this->sleepMs($delayMs);
+            }
         }
+
+        throw $lastException ?? new HireHopApiException(
+            'HireHop request failed after retries.',
+            429,
+            'HIREHOP_RATE_LIMIT',
+            false,
+            ['endpoint' => $path, 'retry_attempt' => $maxAttempts]
+        );
     }
 
     /**
      * @return array<string, mixed>
      */
-    private function interpret(Response $response, string $path): array
-    {
+    private function interpret(
+        Response $response,
+        string $path,
+        ?string $xRequestCount = null,
+        ?string $xRateLimitAvailable = null,
+        int $attempt = 1,
+    ): array {
+        $rateContext = [
+            'endpoint' => $path,
+            'x_request_count' => $xRequestCount,
+            'x_rate_limit_available' => $xRateLimitAvailable,
+            'retry_attempt' => $attempt,
+        ];
+
         $status = $response->status();
         if ($status === 429) {
-            $this->logFailure($path, $status, 'rate_limit');
+            $this->logApiOutcome(
+                $path,
+                $status,
+                327,
+                $xRequestCount,
+                $xRateLimitAvailable,
+                $attempt,
+                null,
+                'rate_limit',
+                'failed',
+            );
+
             throw new HireHopApiException(
                 'HireHop rate limit reached. Try again shortly.',
                 429,
                 'HIREHOP_RATE_LIMIT',
-                true
+                true,
+                $rateContext + ['hirehop_error_code' => 327]
             );
         }
 
         $payload = $this->decode($response);
         $error = is_array($payload) ? $this->errorValue($payload) : null;
         if ($error !== null) {
-            throw $this->exceptionForError($error, $status, $path);
+            throw $this->exceptionForError($error, $status, $path, $rateContext);
         }
 
         if ($status === 401 || $status === 403) {
-            $this->logFailure($path, $status, 'unauthorized');
+            $this->logApiOutcome(
+                $path,
+                $status,
+                null,
+                $xRequestCount,
+                $xRateLimitAvailable,
+                $attempt,
+                null,
+                'unauthorized',
+                'failed',
+            );
             throw new HireHopApiException(
                 'The HireHop API token is invalid or no longer valid.',
                 422,
-                'INVALID_API_TOKEN'
+                'INVALID_API_TOKEN',
+                false,
+                $rateContext
             );
         }
 
         if ($status >= 500) {
-            $this->logFailure($path, $status, 'unavailable');
-            throw new HireHopApiException('HireHop is unavailable.', 503, 'HIREHOP_UNAVAILABLE');
+            $this->logApiOutcome(
+                $path,
+                $status,
+                null,
+                $xRequestCount,
+                $xRateLimitAvailable,
+                $attempt,
+                null,
+                'unavailable',
+                'failed',
+            );
+            throw new HireHopApiException(
+                'HireHop is unavailable.',
+                503,
+                'HIREHOP_UNAVAILABLE',
+                $status >= 500,
+                $rateContext
+            );
         }
 
         if ($status < 200 || $status >= 300) {
-            $this->logFailure($path, $status, 'http');
-            throw new HireHopApiException('HireHop returned an error.', 502, 'HIREHOP_ERROR');
+            $this->logApiOutcome(
+                $path,
+                $status,
+                null,
+                $xRequestCount,
+                $xRateLimitAvailable,
+                $attempt,
+                null,
+                'http',
+                'failed',
+            );
+            throw new HireHopApiException(
+                'HireHop returned an error.',
+                502,
+                'HIREHOP_ERROR',
+                false,
+                $rateContext
+            );
         }
 
         if (!is_array($payload)) {
-            $this->logFailure($path, $status, 'invalid_json');
-            throw new HireHopApiException('HireHop returned an unexpected response.', 502, 'INVALID_RESPONSE');
+            $this->logApiOutcome(
+                $path,
+                $status,
+                null,
+                $xRequestCount,
+                $xRateLimitAvailable,
+                $attempt,
+                null,
+                'invalid_json',
+                'failed',
+            );
+            throw new HireHopApiException(
+                'HireHop returned an unexpected response.',
+                502,
+                'INVALID_RESPONSE',
+                false,
+                $rateContext
+            );
         }
 
         return $payload;
     }
 
-    private function exceptionForError(mixed $error, int $status, string $path): HireHopApiException
-    {
+    /**
+     * @param  array<string, mixed>  $rateContext
+     */
+    private function exceptionForError(
+        mixed $error,
+        int $status,
+        string $path,
+        array $rateContext = [],
+    ): HireHopApiException {
         if (is_int($error) || (is_string($error) && preg_match('/^-?\d+$/', $error) === 1)) {
             $code = (int) $error;
             if ($code === 327) {
-                $this->logFailure($path, $status, 'rate_limit');
+                $this->logApiOutcome(
+                    $path,
+                    $status,
+                    327,
+                    $rateContext['x_request_count'] ?? null,
+                    $rateContext['x_rate_limit_available'] ?? null,
+                    (int) ($rateContext['retry_attempt'] ?? 1),
+                    null,
+                    'rate_limit',
+                    'failed',
+                );
 
                 return new HireHopApiException(
                     'HireHop rate limit reached. Try again shortly.',
                     429,
                     'HIREHOP_RATE_LIMIT',
-                    true
+                    true,
+                    $rateContext + ['hirehop_error_code' => 327]
                 );
             }
 
             if ($code === 9 || $status === 401 || $status === 403) {
-                $this->logFailure($path, $status, 'unauthorized');
+                $this->logApiOutcome(
+                    $path,
+                    $status,
+                    $code,
+                    $rateContext['x_request_count'] ?? null,
+                    $rateContext['x_rate_limit_available'] ?? null,
+                    (int) ($rateContext['retry_attempt'] ?? 1),
+                    null,
+                    'unauthorized',
+                    'failed',
+                );
 
                 return new HireHopApiException(
                     'The HireHop API token is invalid or no longer valid.',
                     422,
-                    'INVALID_API_TOKEN'
+                    'INVALID_API_TOKEN',
+                    false,
+                    $rateContext + ['hirehop_error_code' => $code]
                 );
             }
 
@@ -1042,9 +1240,25 @@ class HireHopService
             $message = $known === null
                 ? "HireHop returned an error ({$code})."
                 : "HireHop returned an error ({$code}: {$known}).";
-            $this->logFailure($path, $status, 'hirehop_'.$code);
+            $this->logApiOutcome(
+                $path,
+                $status,
+                $code,
+                $rateContext['x_request_count'] ?? null,
+                $rateContext['x_rate_limit_available'] ?? null,
+                (int) ($rateContext['retry_attempt'] ?? 1),
+                null,
+                'hirehop_'.$code,
+                'failed',
+            );
 
-            return new HireHopApiException($message, 422, 'HIREHOP_ERROR');
+            return new HireHopApiException(
+                $message,
+                422,
+                'HIREHOP_ERROR',
+                false,
+                $rateContext + ['hirehop_error_code' => $code]
+            );
         }
 
         if (is_string($error)) {
@@ -1053,26 +1267,185 @@ class HireHopService
             if (strlen($text) > 300) {
                 $text = substr($text, 0, 300);
             }
-            $this->logFailure($path, $status, 'hirehop_text');
+            $this->logApiOutcome(
+                $path,
+                $status,
+                null,
+                $rateContext['x_request_count'] ?? null,
+                $rateContext['x_rate_limit_available'] ?? null,
+                (int) ($rateContext['retry_attempt'] ?? 1),
+                null,
+                'hirehop_text',
+                'failed',
+            );
             $lower = strtolower($text);
             if ($text !== '' && str_contains($lower, 'token') && (str_contains($lower, 'expir') || str_contains($lower, 'invalid'))) {
                 return new HireHopApiException(
                     'The HireHop API token is invalid or no longer valid.',
                     422,
-                    'INVALID_API_TOKEN'
+                    'INVALID_API_TOKEN',
+                    false,
+                    $rateContext
                 );
             }
 
             return new HireHopApiException(
                 $text === '' ? 'HireHop returned an error.' : 'HireHop returned an error: '.$text,
                 422,
-                'HIREHOP_ERROR'
+                'HIREHOP_ERROR',
+                false,
+                $rateContext
             );
         }
 
-        $this->logFailure($path, $status, 'hirehop_error');
+        $this->logApiOutcome(
+            $path,
+            $status,
+            null,
+            $rateContext['x_request_count'] ?? null,
+            $rateContext['x_rate_limit_available'] ?? null,
+            (int) ($rateContext['retry_attempt'] ?? 1),
+            null,
+            'hirehop_error',
+            'failed',
+        );
 
-        return new HireHopApiException('HireHop returned an error.', 422, 'HIREHOP_ERROR');
+        return new HireHopApiException(
+            'HireHop returned an error.',
+            422,
+            'HIREHOP_ERROR',
+            false,
+            $rateContext
+        );
+    }
+
+    private function shouldRetry(
+        HireHopApiException $exception,
+        string $method,
+        bool $allowIdempotentRetry,
+        int $attempt,
+        int $maxAttempts,
+    ): bool {
+        if ($attempt >= $maxAttempts) {
+            return false;
+        }
+
+        if (!$exception->retryable()) {
+            return false;
+        }
+
+        $code = $exception->errorCode();
+
+        // Rate limits: safe to retry GET and POST (HireHop rejected the write).
+        if ($code === 'HIREHOP_RATE_LIMIT') {
+            return true;
+        }
+
+        // Transient upstream / network: GET only (writes risk duplicates on timeout).
+        if ($code === 'NETWORK_TIMEOUT' || $code === 'HIREHOP_UNAVAILABLE') {
+            return $method === 'GET' && $allowIdempotentRetry;
+        }
+
+        return false;
+    }
+
+    private function computeRetryDelayMs(int $attempt, ?string $xRateLimitAvailable): int
+    {
+        $base = max(0, (int) config('hirehop.retry_delay_ms', 5000));
+        $maxDelay = max($base, (int) config('hirehop.retry_max_delay_ms', 60000));
+        $exponential = $base <= 0 ? 0 : min($maxDelay, $base * (2 ** max(0, $attempt - 1)));
+
+        $headerDelay = $this->delayMsUntilRateLimitAvailable($xRateLimitAvailable);
+
+        return max($exponential, $headerDelay);
+    }
+
+    private function delayMsUntilRateLimitAvailable(?string $header): int
+    {
+        if ($header === null) {
+            return 0;
+        }
+
+        $header = trim($header);
+        if ($header === '') {
+            return 0;
+        }
+
+        $now = microtime(true);
+
+        // Relative seconds (e.g. "5" or "5.5").
+        if (preg_match('/^\d+(\.\d+)?$/', $header) === 1) {
+            $value = (float) $header;
+            // Values that look like unix timestamps (>= ~year 2001).
+            if ($value > 1_000_000_000) {
+                return max(0, (int) round(($value - $now) * 1000));
+            }
+
+            return max(0, (int) round($value * 1000));
+        }
+
+        $parsed = strtotime($header);
+        if ($parsed !== false) {
+            return max(0, (int) round(($parsed - $now) * 1000));
+        }
+
+        return 0;
+    }
+
+    private function headerValue(Response $response, string $name): ?string
+    {
+        $value = $response->header($name);
+        if (!is_string($value)) {
+            return null;
+        }
+
+        $value = trim($value);
+
+        return $value === '' ? null : $value;
+    }
+
+    private function logRetry(string $path, int $attempt, int $delayMs, string $reason): void
+    {
+        Log::warning('HireHop API retry scheduled', [
+            'company_id' => $this->companyId,
+            'endpoint' => $path,
+            'retry_attempt' => $attempt,
+            'delay_ms' => $delayMs,
+            'reason' => $reason,
+        ]);
+    }
+
+    private function logApiOutcome(
+        string $path,
+        ?int $httpStatus,
+        int|string|null $hirehopErrorCode,
+        ?string $xRequestCount,
+        ?string $xRateLimitAvailable,
+        int $retryAttempt,
+        ?int $delayMs,
+        ?string $reason,
+        string $syncStatus,
+        ?string $detail = null,
+    ): void {
+        $context = array_filter([
+            'company_id' => $this->companyId,
+            'endpoint' => $path,
+            'http_status' => $httpStatus,
+            'hirehop_error_code' => $hirehopErrorCode,
+            'x_request_count' => $xRequestCount,
+            'x_rate_limit_available' => $xRateLimitAvailable,
+            'retry_attempt' => $retryAttempt,
+            'delay_ms' => $delayMs,
+            'reason' => $reason,
+            'sync_status' => $syncStatus,
+            'detail' => $detail,
+        ], static fn ($v) => $v !== null && $v !== '');
+
+        if ($syncStatus === 'success') {
+            Log::info('HireHop API request completed', $context);
+        } else {
+            Log::warning('HireHop API request failed', $context);
+        }
     }
 
     /**
@@ -1386,32 +1759,78 @@ class HireHopService
         return $stockId;
     }
 
+    /**
+     * Reserve a client-side rate-limit slot, waiting when at the 3/sec or 60/min ceiling.
+     * Slots are reserved before the HTTP call so failed responses count toward local limits
+     * (mirroring HireHop's X-Request-Count behaviour).
+     */
     private function acquireSlot(): void
+    {
+        $deadline = microtime(true) + max(1, (int) config('hirehop.rate_wait_timeout_seconds', 90));
+
+        while (true) {
+            $waitMs = $this->tryReserveSlot();
+            if ($waitMs === 0) {
+                return;
+            }
+
+            if (microtime(true) >= $deadline) {
+                Log::warning('HireHop local rate-limit wait timed out', [
+                    'company_id' => $this->companyId,
+                    'sync_status' => 'failed',
+                    'reason' => 'local_rate_wait_timeout',
+                ]);
+                throw new HireHopApiException(
+                    'HireHop rate limit reached. Try again shortly.',
+                    429,
+                    'HIREHOP_RATE_LIMIT',
+                    true,
+                );
+            }
+
+            $remainingMs = (int) max(1, round(($deadline - microtime(true)) * 1000));
+            $sleepMs = min($waitMs, $remainingMs);
+            Log::debug('HireHop local rate-limit delay', [
+                'company_id' => $this->companyId,
+                'delay_ms' => $sleepMs,
+                'reason' => 'local_throttle',
+            ]);
+            $this->sleepMs($sleepMs);
+        }
+    }
+
+    /**
+     * @return int Milliseconds to wait before retrying reservation; 0 when a slot was reserved.
+     */
+    private function tryReserveSlot(): int
     {
         $lock = null;
         try {
             $lock = Cache::lock('hirehop:rate-lock:'.$this->companyId, 5);
             $lock->block(2);
         } catch (LockTimeoutException $e) {
-            throw new HireHopApiException(
-                'HireHop rate limit reached. Try again shortly.',
-                429,
-                'HIREHOP_RATE_LIMIT'
-            );
+            return 250;
         } catch (\Throwable $e) {
             $lock = null;
         }
 
         try {
-            $this->recordSlot();
+            return $this->reserveSlotUnderLock();
         } finally {
             if ($lock !== null) {
-                $lock->release();
+                try {
+                    $lock->release();
+                } catch (\Throwable $e) {
+                    // Lock may have expired; ignore.
+                }
             }
         }
     }
 
-    private function recordSlot(): void
+    /**
+     * @return int Milliseconds to wait before retrying reservation; 0 when a slot was reserved.
+     */
+    private function reserveSlotUnderLock(): int
     {
         $key = 'hirehop:rate:'.$this->companyId;
         $now = microtime(true);
@@ -1422,41 +1841,55 @@ class HireHopService
 
         $kept = [];
         $inLastSecond = 0;
+        $oldestKept = null;
+        $oldestInLastSecond = null;
         foreach ($stamps as $stamp) {
             if (!is_numeric($stamp)) {
                 continue;
             }
-            $age = $now - (float) $stamp;
+            $ts = (float) $stamp;
+            $age = $now - $ts;
             if ($age >= 60) {
                 continue;
             }
-            $kept[] = (float) $stamp;
+            $kept[] = $ts;
+            if ($oldestKept === null || $ts < $oldestKept) {
+                $oldestKept = $ts;
+            }
             if ($age < 1) {
                 $inLastSecond++;
+                if ($oldestInLastSecond === null || $ts < $oldestInLastSecond) {
+                    $oldestInLastSecond = $ts;
+                }
             }
         }
 
         $maxPerMinute = max(1, (int) config('hirehop.max_requests_per_minute', self::DEFAULT_MAX_REQUESTS_PER_MINUTE));
         $maxPerSecond = max(1, (int) config('hirehop.max_requests_per_second', self::DEFAULT_MAX_REQUESTS_PER_SECOND));
 
-        if (count($kept) >= $maxPerMinute || $inLastSecond >= $maxPerSecond) {
-            throw new HireHopApiException(
-                'HireHop rate limit reached. Try again shortly.',
-                429,
-                'HIREHOP_RATE_LIMIT'
-            );
+        if ($inLastSecond >= $maxPerSecond && $oldestInLastSecond !== null) {
+            return max(1, (int) ceil((1 - ($now - $oldestInLastSecond)) * 1000));
+        }
+
+        if (count($kept) >= $maxPerMinute && $oldestKept !== null) {
+            return max(1, (int) ceil((60 - ($now - $oldestKept)) * 1000));
         }
 
         $kept[] = $now;
         Cache::put($key, $kept, 70);
+
+        return 0;
     }
 
-    private function pause(): void
+    private function sleepMs(int $delayMs): void
     {
-        $delay = (int) config('hirehop.retry_delay_ms', 5000);
-        if ($delay > 0) {
-            usleep($delay * 1000);
+        if ($delayMs <= 0) {
+            return;
         }
+
+        // Cap a single sleep to avoid multi-minute usleep blocks when headers are far ahead.
+        $delayMs = min($delayMs, 120_000);
+        usleep($delayMs * 1000);
     }
 
     private function cacheKey(string $kind, array $parts): string
@@ -1498,16 +1931,6 @@ class HireHopService
         }
 
         return str_replace($this->token, '[redacted]', $message);
-    }
-
-    private function logFailure(string $path, ?int $status, string $reason): void
-    {
-        Log::warning('HireHop API request failed', [
-            'company_id' => $this->companyId,
-            'path' => $path,
-            'response_status' => $status,
-            'reason' => $reason,
-        ]);
     }
 
     /**
