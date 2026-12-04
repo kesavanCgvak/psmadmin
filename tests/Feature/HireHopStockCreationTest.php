@@ -32,6 +32,8 @@ class HireHopStockCreationTest extends TestCase
             'hirehop.base_url' => 'https://myhirehop.com',
             'hirehop.timeout' => 15,
             'hirehop.stock_save_path' => '/modules/stock/save.php',
+            'hirehop.categories_list_path' => '/php_functions/categories_list.php',
+            'hirehop.integration_categories_path' => '/api/integration/get_categories.php',
             'hirehop.notes_save_path' => '/php_functions/notes_save.php',
             'hirehop.notes_job_type' => 1,
             'hirehop.retry_delay_ms' => 0,
@@ -54,6 +56,7 @@ class HireHopStockCreationTest extends TestCase
         $result = HireHopService::forCompany($company->id)->createHireStock([
             'TITLE' => 'LED Wash',
             'PART_NUMBER' => 'PSM123',
+            'CATEGORY_ID' => 1,
         ]);
 
         $this->assertSame('4242', $result['stock_id']);
@@ -71,6 +74,7 @@ class HireHopStockCreationTest extends TestCase
                 && str_contains($raw, '"TITLE":"LED Wash"')
                 && (int) ($data['ID'] ?? -1) === 0
                 && ($data['TITLE'] ?? null) === 'LED Wash'
+                && (int) ($data['CATEGORY_ID'] ?? 0) === 1
                 && ($data['PART_NUMBER'] ?? null) === 'PSM123'
                 && !array_key_exists('product_id', $data)
                 && !array_key_exists('company_inventory_id', $data)
@@ -92,6 +96,7 @@ class HireHopStockCreationTest extends TestCase
 
         HireHopService::forCompany($company->id)->createHireStock([
             'TITLE' => 'Camera',
+            'CATEGORY_ID' => 1,
             'product_id' => 6399,
             'company_inventory_id' => 89,
             'HS_CODE' => '1234',
@@ -119,7 +124,7 @@ class HireHopStockCreationTest extends TestCase
         ]);
 
         try {
-            HireHopService::forCompany($company->id)->createHireStock(['TITLE' => 'X']);
+            HireHopService::forCompany($company->id)->createHireStock(['TITLE' => 'X', 'CATEGORY_ID' => 1]);
             $this->fail('Expected HireHopApiException');
         } catch (HireHopApiException $e) {
             $this->assertStringContainsString('3', $e->getMessage());
@@ -138,6 +143,7 @@ class HireHopStockCreationTest extends TestCase
 
         $result = HireHopService::forCompany($company->id)->createHireStock([
             'TITLE' => 'Fog Machine',
+            'CATEGORY_ID' => 1,
         ]);
 
         $this->assertSame('5151', $result['stock_id']);
@@ -152,7 +158,7 @@ class HireHopStockCreationTest extends TestCase
         ]);
 
         try {
-            HireHopService::forCompany($company->id)->createHireStock(['TITLE' => 'X']);
+            HireHopService::forCompany($company->id)->createHireStock(['TITLE' => 'X', 'CATEGORY_ID' => 1]);
             $this->fail('Expected HireHopApiException');
         } catch (HireHopApiException $e) {
             $this->assertNotSame('', $e->getMessage());
@@ -168,7 +174,7 @@ class HireHopStockCreationTest extends TestCase
         ]);
 
         $this->expectException(HireHopApiException::class);
-        HireHopService::forCompany($company->id)->createHireStock(['TITLE' => 'X']);
+        HireHopService::forCompany($company->id)->createHireStock(['TITLE' => 'X', 'CATEGORY_ID' => 1]);
     }
 
     public function test_create_hire_stock_malformed_response(): void
@@ -180,7 +186,7 @@ class HireHopStockCreationTest extends TestCase
         ]);
 
         $this->expectException(HireHopApiException::class);
-        HireHopService::forCompany($company->id)->createHireStock(['TITLE' => 'X']);
+        HireHopService::forCompany($company->id)->createHireStock(['TITLE' => 'X', 'CATEGORY_ID' => 1]);
     }
 
     public function test_create_hire_stock_missing_stock_id(): void
@@ -194,7 +200,7 @@ class HireHopStockCreationTest extends TestCase
         ]);
 
         try {
-            HireHopService::forCompany($company->id)->createHireStock(['TITLE' => 'X']);
+            HireHopService::forCompany($company->id)->createHireStock(['TITLE' => 'X', 'CATEGORY_ID' => 1]);
             $this->fail('Expected HireHopApiException');
         } catch (HireHopApiException $e) {
             $this->assertSame('INVALID_RESPONSE', $e->errorCode());
@@ -212,7 +218,7 @@ class HireHopStockCreationTest extends TestCase
         ]);
 
         try {
-            HireHopService::forCompany($company->id)->createHireStock(['TITLE' => 'X']);
+            HireHopService::forCompany($company->id)->createHireStock(['TITLE' => 'X', 'CATEGORY_ID' => 1]);
             $this->fail('Expected HireHopApiException');
         } catch (HireHopApiException $e) {
             $this->assertSame('INVALID_RESPONSE', $e->errorCode());
@@ -228,7 +234,7 @@ class HireHopStockCreationTest extends TestCase
         });
 
         try {
-            HireHopService::forCompany($company->id)->createHireStock(['TITLE' => 'X']);
+            HireHopService::forCompany($company->id)->createHireStock(['TITLE' => 'X', 'CATEGORY_ID' => 1]);
             $this->fail('Expected HireHopApiException');
         } catch (HireHopApiException $e) {
             $this->assertSame('NETWORK_TIMEOUT', $e->errorCode());
@@ -290,7 +296,7 @@ class HireHopStockCreationTest extends TestCase
         ]);
 
         $api = HireHopService::forCompany($company->id);
-        $api->createHireStock(['TITLE' => 'Zero ID check']);
+        $api->createHireStock(['TITLE' => 'Zero ID check', 'CATEGORY_ID' => 1]);
         $api->createJobNote('9', 'Note body');
 
         Http::assertSent(function (Request $request) {
@@ -369,11 +375,28 @@ class HireHopStockCreationTest extends TestCase
         ]);
 
         Http::preventStrayRequests();
-        Http::fake([
-            'https://myhirehop.com/modules/stock/save.php' => Http::response([
-                'rows' => [['data' => ['ID' => 9090]]],
-            ], 200),
-        ]);
+        Http::fake(function (Request $request) {
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response([
+                    'data' => [[
+                        'ID' => 2,
+                        'NAME' => 'Speakers',
+                        'IS_STOCK' => 1,
+                        'IS_LABOUR' => 0,
+                        'IS_CONSUMABLE' => 0,
+                        'LFT' => 1,
+                        'RGT' => 2,
+                    ]],
+                ], 200);
+            }
+            if (str_contains($request->url(), '/modules/stock/save.php')) {
+                return Http::response([
+                    'rows' => [['data' => ['ID' => 9090]]],
+                ], 200);
+            }
+
+            return Http::response(['error' => 'unexpected '.$request->url()], 500);
+        });
 
         $service = HireHopIntegrationService::forProviderCompany($company->id);
         $this->assertNotNull($service);
@@ -389,6 +412,7 @@ class HireHopStockCreationTest extends TestCase
             return str_contains($request->url(), '/modules/stock/save.php')
                 && (int) ($data['ID'] ?? -1) === 0
                 && isset($data['TITLE']) && $data['TITLE'] !== ''
+                && (int) ($data['CATEGORY_ID'] ?? 0) === 2
                 && ($data['PART_NUMBER'] ?? null) === 'SOFT-99'
                 && (float) ($data['PRICE1'] ?? 0) === 25.5
                 && ($data['DESCRIPTION'] ?? null) === 'Stage LED'
@@ -408,10 +432,167 @@ class HireHopStockCreationTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_create_hire_stock_requires_category_id(): void
+    {
+        [$company] = $this->providerWithHireHop();
+        Http::preventStrayRequests();
+        Http::fake();
+
+        try {
+            HireHopService::forCompany($company->id)->createHireStock(['TITLE' => 'No Category']);
+            $this->fail('Expected HireHopApiException');
+        } catch (HireHopApiException $e) {
+            $this->assertSame('MISSING_CATEGORY_ID', $e->errorCode());
+        }
+
+        Http::assertNothingSent();
+    }
+
+    public function test_list_categories_uses_x_token_and_parses_is_stock(): void
+    {
+        [$company] = $this->providerWithHireHop();
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://myhirehop.com/php_functions/categories_list.php*' => Http::response([
+                'data' => [
+                    ['ID' => 2, 'NAME' => 'Speakers', 'IS_STOCK' => 1, 'IS_LABOUR' => 0, 'IS_CONSUMABLE' => 0, 'LFT' => 1, 'RGT' => 2],
+                    ['ID' => 4, 'NAME' => 'Crew', 'IS_STOCK' => 0, 'IS_LABOUR' => 1, 'IS_CONSUMABLE' => 0, 'LFT' => 3, 'RGT' => 4],
+                ],
+            ], 200),
+        ]);
+
+        $result = HireHopService::forCompany($company->id)->listCategories();
+        $this->assertCount(2, $result['categories']);
+        $this->assertTrue($result['categories'][0]['is_stock']);
+        $this->assertFalse($result['categories'][1]['is_stock']);
+        $this->assertTrue($result['categories'][0]['is_leaf']);
+
+        Http::assertSent(function (Request $request) {
+            return str_contains($request->url(), '/php_functions/categories_list.php')
+                && $request->hasHeader('X-TOKEN', self::TOKEN)
+                && (int) ($request['doc_type'] ?? 0) === 2;
+        });
+    }
+
+    public function test_list_integration_categories_requires_separate_key(): void
+    {
+        [$company] = $this->providerWithHireHop();
+        Http::preventStrayRequests();
+        Http::fake();
+
+        try {
+            HireHopService::forCompany($company->id)->listIntegrationCategories();
+            $this->fail('Expected HireHopApiException');
+        } catch (HireHopApiException $e) {
+            $this->assertSame('MISSING_INTEGRATION_KEY', $e->errorCode());
+        }
+
+        Http::assertNothingSent();
+    }
+
+    public function test_list_integration_categories_uses_key_not_api_token(): void
+    {
+        [$company] = $this->providerWithHireHop([
+            'hirehop' => ['integration_key' => 'integration-key-NOT-token'],
+        ]);
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://myhirehop.com/api/integration/get_categories.php*' => Http::response([
+                'data' => [
+                    ['ID' => 9, 'HEADING' => 'Test Machines', 'PARENT_ID' => '', 'LFT' => 1, 'RGT' => 2],
+                ],
+            ], 200),
+        ]);
+
+        $result = HireHopService::forCompany($company->id)->listIntegrationCategories();
+        $this->assertSame('9', $result['categories'][0]['id']);
+        $this->assertSame('Test Machines', $result['categories'][0]['name']);
+        $this->assertFalse($result['categories'][0]['is_stock']);
+
+        Http::assertSent(function (Request $request) {
+            $query = $request->data();
+
+            return str_contains($request->url(), '/api/integration/get_categories.php')
+                && !$request->hasHeader('X-TOKEN')
+                && ($query['key'] ?? null) === 'integration-key-NOT-token'
+                && ($query['key'] ?? null) !== self::TOKEN;
+        });
+    }
+
+    public function test_resolve_category_uses_provider_default_id(): void
+    {
+        [$company] = $this->providerWithHireHop([
+            'hirehop' => ['default_stock_category_id' => 2],
+        ]);
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://myhirehop.com/php_functions/categories_list.php*' => Http::response([
+                'data' => [
+                    ['ID' => 1, 'NAME' => 'Mixers', 'IS_STOCK' => 1, 'IS_LABOUR' => 0, 'IS_CONSUMABLE' => 0, 'LFT' => 1, 'RGT' => 2],
+                    ['ID' => 2, 'NAME' => 'Speakers', 'IS_STOCK' => 1, 'IS_LABOUR' => 0, 'IS_CONSUMABLE' => 0, 'LFT' => 3, 'RGT' => 4],
+                ],
+            ], 200),
+        ]);
+
+        $service = HireHopIntegrationService::forProviderCompany($company->id);
+        $this->assertNotNull($service);
+        $this->assertSame('2', $service->resolveHireStockCategoryId());
+    }
+
+    public function test_resolve_category_rejects_ambiguous_without_default(): void
+    {
+        [$company] = $this->providerWithHireHop();
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://myhirehop.com/php_functions/categories_list.php*' => Http::response([
+                'data' => [
+                    ['ID' => 1, 'NAME' => 'Mixers', 'IS_STOCK' => 1, 'IS_LABOUR' => 0, 'IS_CONSUMABLE' => 0, 'LFT' => 1, 'RGT' => 2],
+                    ['ID' => 2, 'NAME' => 'Speakers', 'IS_STOCK' => 1, 'IS_LABOUR' => 0, 'IS_CONSUMABLE' => 0, 'LFT' => 3, 'RGT' => 4],
+                ],
+            ], 200),
+        ]);
+
+        $service = HireHopIntegrationService::forProviderCompany($company->id);
+        $this->assertNotNull($service);
+
+        try {
+            $service->resolveHireStockCategoryId();
+            $this->fail('Expected HireHopApiException');
+        } catch (HireHopApiException $e) {
+            $this->assertSame('AMBIGUOUS_HIRE_CATEGORY', $e->errorCode());
+        }
+    }
+
+    public function test_resolve_category_rejects_missing_configured_name(): void
+    {
+        [$company] = $this->providerWithHireHop([
+            'hirehop' => ['default_stock_category_name' => 'Does Not Exist'],
+        ]);
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://myhirehop.com/php_functions/categories_list.php*' => Http::response([
+                'data' => [
+                    ['ID' => 2, 'NAME' => 'Speakers', 'IS_STOCK' => 1, 'IS_LABOUR' => 0, 'IS_CONSUMABLE' => 0, 'LFT' => 1, 'RGT' => 2],
+                ],
+            ], 200),
+        ]);
+
+        $service = HireHopIntegrationService::forProviderCompany($company->id);
+        $this->assertNotNull($service);
+
+        try {
+            $service->resolveHireStockCategoryId();
+            $this->fail('Expected HireHopApiException');
+        } catch (HireHopApiException $e) {
+            $this->assertSame('NO_MATCHING_CATEGORY', $e->errorCode());
+        }
+    }
+
     /**
+     * @param  array<string, mixed>|null  $settings
      * @return array{0: Company, 1: User}
      */
-    private function providerWithHireHop(): array
+    private function providerWithHireHop(?array $settings = null): array
     {
         $company = Company::create([
             'name' => 'Provider '.uniqid(),
@@ -435,12 +616,17 @@ class HireHopStockCreationTest extends TestCase
         }
         $user = User::create($attrs);
 
-        CompanyIntegration::create([
+        $integrationAttrs = [
             'company_id' => $company->id,
             'integration_type' => 'hirehop',
             'api_key' => self::TOKEN,
             'api_base_url' => 'https://myhirehop.com',
-        ]);
+        ];
+        if ($settings !== null && Schema::hasColumn('company_integrations', 'settings')) {
+            $integrationAttrs['settings'] = $settings;
+        }
+
+        CompanyIntegration::create($integrationAttrs);
 
         return [$company, $user];
     }

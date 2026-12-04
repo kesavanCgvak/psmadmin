@@ -24,8 +24,26 @@ return [
     /*
     | Create / update hire-stock catalogue items (documented hire-stock save).
     | ID=0 creates a new item; TITLE is required for create.
+    | Live HireHop accounts also require a valid CATEGORY_ID (error 3 without it).
     */
     'stock_save_path' => '/modules/stock/save.php',
+
+    /*
+    | Hire-stock / sales / labour categories via the normal API token (X-TOKEN).
+    | Prefer this over /api/integration/get_categories.php for stock create:
+    | that Integration API needs a separate Company Settings Integration Key,
+    | is documented for testing machines, and does not expose IS_STOCK flags.
+    | doc_type: 0=All, 2=Hire, 5=Sales, 8=Labour.
+    */
+    'categories_list_path' => '/php_functions/categories_list.php',
+
+    'categories_hire_doc_type' => 2,
+
+    /*
+    | Integration API categories (testing machines). Requires Integration Key
+    | (not the API token). Not used for automatic hire-stock create.
+    */
+    'integration_categories_path' => '/api/integration/get_categories.php',
 
     /*
     | Confirmed HireHop API Documentation endpoints used by rental-job sync.

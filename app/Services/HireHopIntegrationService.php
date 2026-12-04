@@ -438,7 +438,8 @@ class HireHopIntegrationService
                 ];
             }
 
-            $created = $this->api->createHireStock($this->buildHireStockPayload($locked, $product));
+            $payload = $this->buildHireStockPayload($locked, $product);
+            $created = $this->api->createHireStock($payload);
             $stockId = HireHopService::canonicalStockId($created['stock_id'] ?? null);
             if ($stockId === null || $stockId === '0') {
                 throw new HireHopApiException(
@@ -483,6 +484,8 @@ class HireHopIntegrationService
             'TITLE' => mb_substr($title, 0, 85),
             // Documented default: 0 = Active
             'STATUS' => 0,
+            // Live HireHop stock/save requires a verified hire-stock CATEGORY_ID.
+            'CATEGORY_ID' => (int) $this->resolveHireStockCategoryId($product),
         ];
 
         $altTitle = trim((string) ($product->model ?? ''));
@@ -570,6 +573,129 @@ class HireHopIntegrationService
         $brand = $product->brand->name ?? '';
 
         return trim($brand.' '.($product->model ?? ''));
+    }
+
+    /**
+     * Resolve a HireHop hire-stock CATEGORY_ID for automatic stock create.
+     *
+     * Prefer provider settings (company_integrations.settings.hirehop):
+     * - default_stock_category_id (verified against IS_STOCK categories)
+     * - default_stock_category_name (exact unique match among IS_STOCK)
+     * Then unique PSM category/sub-category name match.
+     * Then the sole IS_STOCK category when only one exists.
+     * Never pick an arbitrary category when multiple hire-stock categories exist.
+     */
+    public function resolveHireStockCategoryId(?Product $product = null): string
+    {
+        $listed = $this->api->listCategories();
+        $hireCategories = array_values(array_filter(
+            $listed['categories'],
+            static fn (array $category): bool => $category['is_stock'] === true
+        ));
+
+        if ($hireCategories === []) {
+            throw new HireHopApiException(
+                'No HireHop hire-stock categories (IS_STOCK) are available for stock creation.',
+                422,
+                'MISSING_HIRE_CATEGORY'
+            );
+        }
+
+        $settings = $this->api->hirehopSettings();
+        $configuredId = HireHopService::canonicalStockId($settings['default_stock_category_id'] ?? null);
+        if ($configuredId !== null && $configuredId !== '0') {
+            foreach ($hireCategories as $category) {
+                if ($category['id'] === $configuredId) {
+                    return $configuredId;
+                }
+            }
+
+            throw new HireHopApiException(
+                'Configured HireHop default_stock_category_id is not a hire-stock category.',
+                422,
+                'INVALID_CATEGORY_ID'
+            );
+        }
+
+        $configuredName = trim((string) ($settings['default_stock_category_name'] ?? ''));
+        if ($configuredName !== '') {
+            return $this->uniqueCategoryIdByName($hireCategories, $configuredName, 'configured default_stock_category_name');
+        }
+
+        if ($product !== null) {
+            $product->loadMissing(['category', 'subCategory']);
+            foreach ([
+                trim((string) ($product->subCategory->name ?? '')),
+                trim((string) ($product->category->name ?? '')),
+            ] as $candidate) {
+                if ($candidate === '') {
+                    continue;
+                }
+                $matches = $this->categoriesMatchingName($hireCategories, $candidate);
+                if (count($matches) === 1) {
+                    return (string) $matches[0]['id'];
+                }
+                if (count($matches) > 1) {
+                    throw new HireHopApiException(
+                        'Multiple HireHop hire-stock categories match "'.$candidate.'"; set default_stock_category_id.',
+                        422,
+                        'AMBIGUOUS_HIRE_CATEGORY'
+                    );
+                }
+            }
+        }
+
+        if (count($hireCategories) === 1) {
+            return (string) $hireCategories[0]['id'];
+        }
+
+        $names = array_values(array_filter(array_map(
+            static fn (array $category): string => trim((string) ($category['name'] ?? '')),
+            $hireCategories
+        )));
+
+        throw new HireHopApiException(
+            'Multiple HireHop hire-stock categories exist ('.implode(', ', $names)
+            .'); set company_integrations.settings.hirehop.default_stock_category_id.',
+            422,
+            'AMBIGUOUS_HIRE_CATEGORY'
+        );
+    }
+
+    /**
+     * @param  list<array{id: string, name: string}>  $categories
+     */
+    private function uniqueCategoryIdByName(array $categories, string $name, string $context): string
+    {
+        $matches = $this->categoriesMatchingName($categories, $name);
+        if (count($matches) === 1) {
+            return (string) $matches[0]['id'];
+        }
+        if ($matches === []) {
+            throw new HireHopApiException(
+                'No HireHop hire-stock category matches '.$context.' "'.$name.'".',
+                422,
+                'NO_MATCHING_CATEGORY'
+            );
+        }
+
+        throw new HireHopApiException(
+            'Multiple HireHop hire-stock categories match '.$context.' "'.$name.'".',
+            422,
+            'AMBIGUOUS_HIRE_CATEGORY'
+        );
+    }
+
+    /**
+     * @param  list<array{id: string, name: string}>  $categories
+     * @return list<array{id: string, name: string}>
+     */
+    private function categoriesMatchingName(array $categories, string $name): array
+    {
+        return array_values(array_filter(
+            $categories,
+            static fn (array $category): bool => strcasecmp(trim((string) ($category['name'] ?? '')), $name) === 0
+        ));
     }
 
     /**

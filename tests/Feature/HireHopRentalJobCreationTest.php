@@ -48,6 +48,7 @@ class HireHopRentalJobCreationTest extends TestCase
             'hirehop.job_save_path' => '/php_functions/job_save.php',
             'hirehop.save_job_path' => '/api/save_job.php',
             'hirehop.stock_save_path' => '/modules/stock/save.php',
+            'hirehop.categories_list_path' => '/php_functions/categories_list.php',
             'hirehop.notes_save_path' => '/php_functions/notes_save.php',
             'hirehop.notes_job_type' => 1,
             'hirehop.contacts_list_rows' => 25,
@@ -293,6 +294,9 @@ class HireHopRentalJobCreationTest extends TestCase
         [$rentalJob] = $this->seedRentalWithProvider(hirehop: true, mapped: true, requesterEmail: 'rita@example.com');
         Http::preventStrayRequests();
         Http::fake(function (Request $request) {
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response($this->hireHopCategoriesListPayload(), 200);
+            }
             if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
                 return Http::response([
                     $this->autocompleteContact(12, 44, 'Contact Rita Co', 'Rita Co', 'rita@example.com'),
@@ -322,6 +326,9 @@ class HireHopRentalJobCreationTest extends TestCase
         [$rentalJob] = $this->seedRentalWithProvider(hirehop: true, mapped: true, requesterEmail: 'new@example.com');
         Http::preventStrayRequests();
         Http::fake(function (Request $request) {
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response($this->hireHopCategoriesListPayload(), 200);
+            }
             if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
                 return Http::response([], 200);
             }
@@ -357,6 +364,9 @@ class HireHopRentalJobCreationTest extends TestCase
 
         Http::preventStrayRequests();
         Http::fake(function (Request $request) {
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response($this->hireHopCategoriesListPayload(), 200);
+            }
             if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
                 return Http::response([
                     $this->autocompleteContact(1, 10, 'A', 'Rita Co', 'shared@example.com'),
@@ -382,6 +392,9 @@ class HireHopRentalJobCreationTest extends TestCase
         [$rentalJob] = $this->seedRentalWithProvider(hirehop: true, mapped: true, requesterEmail: 'unique@example.com');
         Http::preventStrayRequests();
         Http::fake(function (Request $request) {
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response($this->hireHopCategoriesListPayload(), 200);
+            }
             if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
                 // Same person name, different companies, no email — must not pick first row.
                 return Http::response([
@@ -422,6 +435,9 @@ class HireHopRentalJobCreationTest extends TestCase
         $stockCreateCalls = 0;
         Http::preventStrayRequests();
         Http::fake(function (Request $request) use (&$stockCreateCalls) {
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response($this->hireHopCategoriesListPayload(), 200);
+            }
             if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
                 return Http::response([
                     $this->autocompleteContact(5, 77, 'Rita', 'Rita Co', 'rita@example.com'),
@@ -437,6 +453,7 @@ class HireHopRentalJobCreationTest extends TestCase
                 $data = $request->data();
                 $this->assertSame(0, (int) ($data['ID'] ?? -1));
                 $this->assertNotSame('', trim((string) ($data['TITLE'] ?? '')));
+                $this->assertGreaterThan(0, (int) ($data['CATEGORY_ID'] ?? 0));
                 $this->assertStringContainsString('"ID":0', $request->body());
                 $this->assertArrayNotHasKey('product_id', $data);
                 $this->assertArrayNotHasKey('company_inventory_id', $data);
@@ -492,6 +509,9 @@ class HireHopRentalJobCreationTest extends TestCase
         $stockCreateCalls = 0;
         Http::preventStrayRequests();
         Http::fake(function (Request $request) use (&$stockCreateCalls) {
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response($this->hireHopCategoriesListPayload(), 200);
+            }
             if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
                 return Http::response([
                     $this->autocompleteContact(5, 77, 'Rita', 'Rita Co', 'rita@example.com'),
@@ -525,6 +545,9 @@ class HireHopRentalJobCreationTest extends TestCase
         Http::swap(new \Illuminate\Http\Client\Factory);
         Http::preventStrayRequests();
         Http::fake(function (Request $request) use (&$retryStockCreates) {
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response($this->hireHopCategoriesListPayload(), 200);
+            }
             if (str_contains($request->url(), '/modules/stock/save.php')) {
                 $retryStockCreates++;
 
@@ -556,6 +579,9 @@ class HireHopRentalJobCreationTest extends TestCase
 
         Http::preventStrayRequests();
         Http::fake(function (Request $request) {
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response($this->hireHopCategoriesListPayload(), 200);
+            }
             if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
                 return Http::response([
                     $this->autocompleteContact(5, 77, 'Rita', 'Rita Co', 'rita@example.com'),
@@ -582,6 +608,9 @@ class HireHopRentalJobCreationTest extends TestCase
         Http::swap(new \Illuminate\Http\Client\Factory);
         Http::preventStrayRequests();
         Http::fake(function (Request $request) use (&$retryStockCreates) {
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response($this->hireHopCategoriesListPayload(), 200);
+            }
             if (str_contains($request->url(), '/modules/stock/save.php')) {
                 $retryStockCreates++;
 
@@ -692,6 +721,9 @@ class HireHopRentalJobCreationTest extends TestCase
         Http::preventStrayRequests();
         Http::fake(function (Request $request) use (&$tokensByStock) {
             $token = $request->header('X-TOKEN')[0] ?? '';
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response($this->hireHopCategoriesListPayload(), 200);
+            }
             if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
                 return Http::response([
                     $this->autocompleteContact(1, 10, 'Rita', 'Rita Co', 'rita@example.com'),
@@ -737,6 +769,9 @@ class HireHopRentalJobCreationTest extends TestCase
         $noteBodies = [];
         Http::preventStrayRequests();
         Http::fake(function (Request $request) use (&$noteBodies) {
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response($this->hireHopCategoriesListPayload(), 200);
+            }
             if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
                 return Http::response([
                     $this->autocompleteContact(5, 77, 'Rita', 'Rita Co', 'rita@example.com'),
@@ -855,6 +890,9 @@ class HireHopRentalJobCreationTest extends TestCase
         $noteCalls = 0;
         Http::preventStrayRequests();
         Http::fake(function (Request $request) use (&$noteCalls) {
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response($this->hireHopCategoriesListPayload(), 200);
+            }
             if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
                 return Http::response([
                     $this->autocompleteContact(5, 77, 'Rita', 'Rita Co', 'rita@example.com'),
@@ -944,6 +982,9 @@ class HireHopRentalJobCreationTest extends TestCase
 
         Http::preventStrayRequests();
         Http::fake(function (Request $request) {
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response($this->hireHopCategoriesListPayload(), 200);
+            }
             if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
                 return Http::response([
                     $this->autocompleteContact(5, 77, 'Rita', 'Rita Co', 'rita@example.com'),
@@ -1011,6 +1052,9 @@ class HireHopRentalJobCreationTest extends TestCase
         [$rentalJob, $supplyJob] = $this->seedRentalWithProvider(hirehop: true, mapped: true);
         Http::preventStrayRequests();
         Http::fake(function (Request $request) {
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response($this->hireHopCategoriesListPayload(), 200);
+            }
             if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
                 return Http::response([
                     $this->autocompleteContact(1, 2, 'Contact Rita Co', 'Rita Co', 'rita@example.com'),
@@ -1036,6 +1080,9 @@ class HireHopRentalJobCreationTest extends TestCase
         [$rentalJob, $supplyJob] = $this->seedRentalWithProvider(hirehop: true, mapped: true);
         Http::preventStrayRequests();
         Http::fake(function (Request $request) {
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response($this->hireHopCategoriesListPayload(), 200);
+            }
             if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
                 return Http::response([
                     $this->autocompleteContact(1, 2, 'Contact Rita Co', 'Rita Co', 'rita@example.com'),
@@ -1160,6 +1207,9 @@ class HireHopRentalJobCreationTest extends TestCase
 
         Http::preventStrayRequests();
         Http::fake(function (Request $request) use (&$calls) {
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response($this->hireHopCategoriesListPayload(), 200);
+            }
             if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
                 return Http::response([
                     $this->autocompleteContact(1, 10, 'Rita', 'Rita Co', 'rita@example.com'),
@@ -1336,6 +1386,9 @@ class HireHopRentalJobCreationTest extends TestCase
         $failSupplyJobId = (int) $sjFail->id;
         Http::preventStrayRequests();
         Http::fake(function (Request $request) use ($failSupplyJobId) {
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response($this->hireHopCategoriesListPayload(), 200);
+            }
             if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
                 return Http::response([
                     $this->autocompleteContact(1, 10, 'Rita', 'Rita Co', 'rita@example.com'),
@@ -1558,10 +1611,31 @@ class HireHopRentalJobCreationTest extends TestCase
         return [$rentalJob->fresh(), $supplyJob->fresh(), $product, User::query()->findOrFail($rentalJob->user_id)];
     }
 
+    /**
+     * @return array<string, mixed>
+     */
+    private function hireHopCategoriesListPayload(): array
+    {
+        return [
+            'data' => [[
+                'ID' => 2,
+                'NAME' => 'Speakers',
+                'IS_STOCK' => 1,
+                'IS_LABOUR' => 0,
+                'IS_CONSUMABLE' => 0,
+                'LFT' => 1,
+                'RGT' => 2,
+            ]],
+        ];
+    }
+
     private function fakeSuccessfulHireHopFlow(int $jobId = 901, int $clientId = 77): void
     {
         Http::preventStrayRequests();
         Http::fake(function (Request $request) use ($jobId, $clientId) {
+            if (str_contains($request->url(), '/php_functions/categories_list.php')) {
+                return Http::response($this->hireHopCategoriesListPayload(), 200);
+            }
             if (str_contains($request->url(), '/modules/contacts/name_autocomplete.php')) {
                 return Http::response([
                     $this->autocompleteContact(5, $clientId, 'Rita', 'Rita Co', 'rita@example.com'),

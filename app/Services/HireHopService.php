@@ -51,6 +51,21 @@ class HireHopService
 
     private string $stockSavePath;
 
+    private string $categoriesListPath;
+
+    private int $categoriesHireDocType;
+
+    private string $integrationCategoriesPath;
+
+    /**
+     * Optional HireHop Company Settings Integration Key (NOT the API token).
+     * Used only for /api/integration/* endpoints. Never logged.
+     */
+    private string $integrationKey;
+
+    /** @var array<string, mixed> */
+    private array $settings;
+
     private string $contactsListPath;
 
     private string $contactsSavePath;
@@ -104,11 +119,30 @@ class HireHopService
 
         $this->token = $token;
         $this->baseUrl = $baseUrl;
+        $rawSettings = $integration->settings;
+        if (is_string($rawSettings)) {
+            $decoded = json_decode($rawSettings, true);
+            $rawSettings = is_array($decoded) ? $decoded : [];
+        }
+        $this->settings = is_array($rawSettings) ? $rawSettings : [];
+        $hirehopSettings = is_array($this->settings['hirehop'] ?? null)
+            ? $this->settings['hirehop']
+            : $this->settings;
+        // Separate Company Settings Integration Key — never reuse api_key/token.
+        // Prefer an encrypted column when storing this long-term; settings JSON is not encrypted.
+        $this->integrationKey = trim((string) ($hirehopSettings['integration_key'] ?? ''));
         $this->listPath = $this->normalizePath(
             (string) config('hirehop.stock_list_path', '/modules/stock/asset_assign_list.php')
         );
         $this->stockSavePath = $this->normalizePath(
             (string) config('hirehop.stock_save_path', '/modules/stock/save.php')
+        );
+        $this->categoriesListPath = $this->normalizePath(
+            (string) config('hirehop.categories_list_path', '/php_functions/categories_list.php')
+        );
+        $this->categoriesHireDocType = max(0, (int) config('hirehop.categories_hire_doc_type', 2));
+        $this->integrationCategoriesPath = $this->normalizePath(
+            (string) config('hirehop.integration_categories_path', '/api/integration/get_categories.php')
         );
         $this->contactsListPath = $this->normalizePath(
             (string) config('hirehop.contacts_list_path', '/modules/contacts/list.php')
@@ -460,6 +494,15 @@ class HireHopService
             $body[$key] = (int) $fields[$key];
         }
 
+        // Live stock/save returns error 3 without a valid HireHop CATEGORY_ID.
+        if (!array_key_exists('CATEGORY_ID', $body) || (int) $body['CATEGORY_ID'] < 1) {
+            throw new HireHopApiException(
+                'HireHop stock CATEGORY_ID is required and must be a verified hire-stock category.',
+                422,
+                'MISSING_CATEGORY_ID'
+            );
+        }
+
         $this->logOutgoingStockCreateDiagnostics($body);
         // JSON transport (asForm=false) — matches working HireHop write endpoints.
         $payload = $this->request('POST', $this->stockSavePath, [], $body, false, false);
@@ -596,37 +639,67 @@ class HireHopService
     }
 
     /**
-     * List HireHop categories via GET /php_functions/categories_list.php.
+     * Provider HireHop settings from company_integrations.settings (non-secret).
      *
-     * @return array{categories: list<array{id: string, name: string, is_stock: bool, is_labour: bool, is_consumable: bool}>, payload: array<string, mixed>}
+     * @return array<string, mixed>
      */
-    public function listCategories(): array
+    public function hirehopSettings(): array
     {
-        $payload = $this->request('GET', '/php_functions/categories_list.php', [], null, true);
-        $rows = $payload['data'] ?? ($payload['rows'] ?? null);
-        $categories = [];
-        if (is_array($rows)) {
-            $list = array_is_list($rows) ? $rows : [$rows];
-            foreach ($list as $row) {
-                if (!is_array($row)) {
-                    continue;
-                }
-                $id = $this->scalarId($row['ID'] ?? ($row['id'] ?? null));
-                if ($id === null || $id === '0') {
-                    continue;
-                }
-                $categories[] = [
-                    'id' => $id,
-                    'name' => (string) ($this->text($row['NAME'] ?? ($row['name'] ?? null)) ?? ''),
-                    'is_stock' => (int) ($row['IS_STOCK'] ?? 0) === 1,
-                    'is_labour' => (int) ($row['IS_LABOUR'] ?? 0) === 1,
-                    'is_consumable' => (int) ($row['IS_CONSUMABLE'] ?? 0) === 1,
-                ];
-            }
+        return is_array($this->settings['hirehop'] ?? null)
+            ? $this->settings['hirehop']
+            : $this->settings;
+    }
+
+    public function hasIntegrationKey(): bool
+    {
+        return $this->integrationKey !== '';
+    }
+
+    /**
+     * List HireHop categories via GET /php_functions/categories_list.php (X-TOKEN).
+     * These IDs are suitable for stock/save CATEGORY_ID when IS_STOCK=1.
+     *
+     * @return array{categories: list<array{id: string, name: string, parent_id: ?string, lft: ?int, rgt: ?int, is_leaf: bool, is_stock: bool, is_labour: bool, is_consumable: bool}>, payload: array<string, mixed>}
+     */
+    public function listCategories(?int $docType = null): array
+    {
+        $query = [];
+        $resolvedDocType = $docType ?? $this->categoriesHireDocType;
+        if ($resolvedDocType > 0) {
+            $query['doc_type'] = $resolvedDocType;
         }
 
+        $payload = $this->request('GET', $this->categoriesListPath, $query, null, true);
+
         return [
-            'categories' => $categories,
+            'categories' => $this->categoriesFromListPayload($payload),
+            'payload' => $payload,
+        ];
+    }
+
+    /**
+     * List categories via GET /api/integration/get_categories.php.
+     * Requires the separate Company Settings Integration Key (never the API token).
+     * Documented for testing machines — not used for automatic hire-stock create.
+     *
+     * @return array{categories: list<array{id: string, name: string, parent_id: ?string, lft: ?int, rgt: ?int, is_leaf: bool, is_stock: bool, is_labour: bool, is_consumable: bool}>, payload: array<string, mixed>}
+     */
+    public function listIntegrationCategories(): array
+    {
+        if ($this->integrationKey === '') {
+            throw new HireHopApiException(
+                'HireHop Integration Key is not configured. This is separate from the API token.',
+                422,
+                'MISSING_INTEGRATION_KEY'
+            );
+        }
+
+        $payload = $this->requestWithIntegrationKey('GET', $this->integrationCategoriesPath, [
+            'key' => $this->integrationKey,
+        ]);
+
+        return [
+            'categories' => $this->categoriesFromIntegrationPayload($payload),
             'payload' => $payload,
         ];
     }
@@ -1030,6 +1103,189 @@ class HireHopService
         }
 
         return $payload['error'];
+    }
+
+    /**
+     * @return list<array{id: string, name: string, parent_id: ?string, lft: ?int, rgt: ?int, is_leaf: bool, is_stock: bool, is_labour: bool, is_consumable: bool}>
+     */
+    private function categoriesFromListPayload(array $payload): array
+    {
+        $rows = $payload['data'] ?? ($payload['rows'] ?? null);
+        if (!is_array($rows)) {
+            return [];
+        }
+
+        $categories = [];
+        $list = array_is_list($rows) ? $rows : [$rows];
+        foreach ($list as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $parsed = $this->parseCategoryRow(
+                $row,
+                nameKeys: ['NAME', 'name'],
+                parentKeys: ['parentId', 'PARENT_ID', 'parent_id'],
+                isStock: (int) ($row['IS_STOCK'] ?? 0) === 1,
+                isLabour: (int) ($row['IS_LABOUR'] ?? 0) === 1,
+                isConsumable: (int) ($row['IS_CONSUMABLE'] ?? 0) === 1,
+            );
+            if ($parsed !== null) {
+                $categories[] = $parsed;
+            }
+        }
+
+        return $categories;
+    }
+
+    /**
+     * Integration get_categories rows use HEADING and omit IS_STOCK flags.
+     *
+     * @return list<array{id: string, name: string, parent_id: ?string, lft: ?int, rgt: ?int, is_leaf: bool, is_stock: bool, is_labour: bool, is_consumable: bool}>
+     */
+    private function categoriesFromIntegrationPayload(array $payload): array
+    {
+        $rows = $payload['data'] ?? ($payload['rows'] ?? null);
+        if (!is_array($rows)) {
+            return [];
+        }
+
+        $categories = [];
+        $list = array_is_list($rows) ? $rows : [$rows];
+        foreach ($list as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $parsed = $this->parseCategoryRow(
+                $row,
+                nameKeys: ['HEADING', 'NAME', 'name'],
+                parentKeys: ['PARENT_ID', 'parentId', 'parent_id'],
+                // Unknown suitability for hire-stock — callers must not assume IS_STOCK.
+                isStock: false,
+                isLabour: false,
+                isConsumable: false,
+            );
+            if ($parsed !== null) {
+                $categories[] = $parsed;
+            }
+        }
+
+        return $categories;
+    }
+
+    /**
+     * @param  list<string>  $nameKeys
+     * @param  list<string>  $parentKeys
+     * @return array{id: string, name: string, parent_id: ?string, lft: ?int, rgt: ?int, is_leaf: bool, is_stock: bool, is_labour: bool, is_consumable: bool}|null
+     */
+    private function parseCategoryRow(
+        array $row,
+        array $nameKeys,
+        array $parentKeys,
+        bool $isStock,
+        bool $isLabour,
+        bool $isConsumable,
+    ): ?array {
+        $id = $this->scalarId($row['ID'] ?? ($row['id'] ?? null));
+        if ($id === null || $id === '0') {
+            return null;
+        }
+
+        $name = '';
+        foreach ($nameKeys as $key) {
+            $text = $this->text($row[$key] ?? null);
+            if ($text !== null && $text !== '') {
+                $name = $text;
+                break;
+            }
+        }
+
+        $parentId = null;
+        foreach ($parentKeys as $key) {
+            if (!array_key_exists($key, $row) || $row[$key] === null || $row[$key] === '') {
+                continue;
+            }
+            $parentId = $this->scalarId($row[$key]);
+            break;
+        }
+
+        $lft = isset($row['LFT']) && is_numeric($row['LFT']) ? (int) $row['LFT'] : null;
+        $rgt = isset($row['RGT']) && is_numeric($row['RGT']) ? (int) $row['RGT'] : null;
+        $isLeaf = $lft !== null && $rgt !== null && ($rgt - $lft) === 1;
+
+        return [
+            'id' => $id,
+            'name' => $name,
+            'parent_id' => $parentId,
+            'lft' => $lft,
+            'rgt' => $rgt,
+            'is_leaf' => $isLeaf,
+            'is_stock' => $isStock,
+            'is_labour' => $isLabour,
+            'is_consumable' => $isConsumable,
+        ];
+    }
+
+    /**
+     * Integration API calls authenticate with `key` query/body — not X-TOKEN.
+     *
+     * @param  array<string, mixed>  $query
+     * @return array<string, mixed>
+     */
+    private function requestWithIntegrationKey(string $method, string $path, array $query = []): array
+    {
+        $this->acquireSlot();
+
+        $method = strtoupper($method);
+        $url = $this->baseUrl.$path;
+        Log::debug('HireHop Integration API request', [
+            'company_id' => $this->companyId,
+            'method' => $method,
+            'url' => $url,
+            'query_keys' => array_keys($query),
+            'has_integration_key' => $this->integrationKey !== '',
+        ]);
+
+        try {
+            $pending = Http::timeout($this->timeout)
+                ->acceptJson()
+                ->withHeaders(['Accept' => 'application/json']);
+
+            $response = match ($method) {
+                'GET' => $pending->get($url, $query),
+                'POST' => $pending->asJson()->post($url, $query),
+                default => throw new HireHopApiException('Unsupported HireHop method.', 500, 'INVALID_METHOD'),
+            };
+        } catch (ConnectionException $e) {
+            throw new HireHopApiException(
+                'HireHop connection failed.',
+                504,
+                'NETWORK_TIMEOUT',
+                true
+            );
+        }
+
+        $decoded = $this->decode($response);
+        if ($decoded === null) {
+            throw new HireHopApiException('HireHop returned an unexpected response.', 502, 'INVALID_RESPONSE');
+        }
+
+        if (array_key_exists('error', $decoded) && $decoded['error'] !== null && $decoded['error'] !== '' && $decoded['error'] !== false) {
+            throw $this->exceptionForError($decoded['error'], $response->status(), $path);
+        }
+
+        if ($response->status() === 403) {
+            throw new HireHopApiException(
+                'HireHop Integration Key was rejected.',
+                422,
+                'INVALID_INTEGRATION_KEY'
+            );
+        }
+
+        if (!$response->successful()) {
+            throw new HireHopApiException('HireHop request failed.', 502, 'HTTP_ERROR');
+        }
+
+        return $decoded;
     }
 
     /**
