@@ -2,7 +2,6 @@
 
 namespace App\Services;
 
-use App\Exceptions\FlexSearchUnavailableException;
 use App\Models\Company;
 use App\Models\CompanyIntegration;
 use App\Models\Country;
@@ -16,7 +15,6 @@ use App\Models\User;
 use App\Models\UserProfile;
 use App\Support\FlexIntegrationDebugLog;
 use App\Support\ProductNormalizer;
-use Illuminate\Http\Client\Response;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -1072,16 +1070,11 @@ class FlexIntegrationService
      * Try Flex product search strategies and return the best (first unique) match.
      * Used by quote-sync resolve flow where a single Resource ID is required.
      *
-     * A later strategy that finds a match is still accepted when an earlier strategy failed.
-     * Creation is allowed only when every strategy completed and none of them matched.
-     *
      * @return array{resource_id: string, flex_product_name: ?string}|null
-     *
-     * @throws FlexSearchUnavailableException When no match was found and at least one strategy failed or was incomplete
      */
     public function searchFlexProductWithStrategies(string $productName): ?array
     {
-        $matches = $this->collectReliableFlexProductMatches($productName);
+        $matches = $this->collectFlexProductMatches($productName);
         if ($matches === []) {
             return null;
         }
@@ -1095,164 +1088,12 @@ class FlexIntegrationService
     }
 
     /**
-     * Same candidate order as collectFlexProductMatches(), but a failed or truncated strategy
-     * is not treated as proof that Flex has no matching inventory model.
-     *
-     * @return list<array{resource_id: string, name: string, matched_by: string}>
-     *
-     * @throws FlexSearchUnavailableException
-     */
-    protected function collectReliableFlexProductMatches(string $productName): array
-    {
-        $candidates = $this->buildProductSearchCandidates($productName);
-        $matchesById = [];
-        $unreliableReasons = [];
-
-        FlexIntegrationDebugLog::step(
-            $this->rentalRequestId ?? 0,
-            $this->providerCompanyId,
-            'PRODUCT_SEARCH_STRATEGIES',
-            'STARTED',
-            [
-                'product_name' => $productName,
-                'candidates' => $candidates,
-                'mode' => 'rental_sync',
-            ],
-            'Search all candidates; create inventory only when every strategy is a complete miss',
-        );
-
-        if ($candidates === []) {
-            throw new FlexSearchUnavailableException(
-                'Inventory model creation skipped because the Flex product search could not be completed reliably. No search text was available.'
-            );
-        }
-
-        foreach ($candidates as $index => $candidate) {
-            try {
-                $result = $this->queryFlexProductHits($candidate, true);
-            } catch (FlexSearchUnavailableException $e) {
-                $unreliableReasons[] = $e->getMessage();
-                Log::warning('Flex Integration: Product search strategy failed', [
-                    'operation' => 'product_search',
-                    'provider_company_id' => $this->providerCompanyId,
-                    'rental_request_id' => $this->rentalRequestId,
-                    'strategy_index' => $index,
-                    'error' => $e->getMessage(),
-                ]);
-
-                continue;
-            }
-
-            if ($result['hits'] === [] && !$result['complete']) {
-                $unreliableReasons[] = 'Flex product search results were incomplete for one strategy (result limit reached).';
-                Log::warning('Flex Integration: Product search strategy incomplete', [
-                    'operation' => 'product_search',
-                    'provider_company_id' => $this->providerCompanyId,
-                    'rental_request_id' => $this->rentalRequestId,
-                    'strategy_index' => $index,
-                    'raw_count' => $result['raw_count'],
-                ]);
-
-                continue;
-            }
-
-            foreach ($result['hits'] as $hit) {
-                $resourceId = $hit['resource_id'];
-                if (isset($matchesById[$resourceId])) {
-                    continue;
-                }
-
-                $matchesById[$resourceId] = [
-                    'resource_id' => $resourceId,
-                    'name' => $hit['name'],
-                    'matched_by' => $candidate,
-                ];
-
-                Log::info('Flex Integration: Collected product match from search scenario', [
-                    'provider_company_id' => $this->providerCompanyId,
-                    'rental_request_id' => $this->rentalRequestId,
-                    'strategy_index' => $index,
-                    'search_text' => $candidate,
-                    'flex_resource_id' => $resourceId,
-                    'flex_product_name' => $hit['name'],
-                ]);
-            }
-        }
-
-        $matches = array_values($matchesById);
-        if ($matches === [] && $unreliableReasons !== []) {
-            $message = 'Inventory model creation skipped because the Flex product search could not be completed reliably. '
-                . implode(' ', array_values(array_unique($unreliableReasons)));
-
-            $this->logIntegration(
-                FlexIntegrationLog::ACTION_SEARCH_PRODUCT,
-                FlexIntegrationLog::STATUS_FAILED,
-                null,
-                [
-                    'operation' => 'product_search',
-                    'rental_request_id' => $this->rentalRequestId,
-                    'product_name' => $productName,
-                ],
-                ['skipped_creation' => true],
-                $message,
-            );
-
-            FlexIntegrationDebugLog::step(
-                $this->rentalRequestId ?? 0,
-                $this->providerCompanyId,
-                'PRODUCT_SEARCH_STRATEGIES',
-                'FAILED',
-                [
-                    'product_name' => $productName,
-                    'reason_count' => count($unreliableReasons),
-                ],
-                'Do not create an inventory model; the search could not prove the product is absent',
-            );
-
-            throw new FlexSearchUnavailableException($message);
-        }
-
-        FlexIntegrationDebugLog::step(
-            $this->rentalRequestId ?? 0,
-            $this->providerCompanyId,
-            'PRODUCT_SEARCH_STRATEGIES',
-            $matches === [] ? 'NOT_FOUND' : 'COLLECTED',
-            [
-                'product_name' => $productName,
-                'candidates' => $candidates,
-                'match_count' => count($matches),
-            ],
-            $matches === []
-                ? 'Every strategy completed with no relevant hit; create inventory model in Flex'
-                : 'Attach the first relevant Flex inventory model',
-        );
-
-        return $matches;
-    }
-
-    /**
      * Search Flex and return all relevant inventory-model hits for a single search text.
-     * Marketplace search uses this method. Failures stay an empty hit list so user selection is unchanged.
      *
      * @return list<array{resource_id: string, name: string}>
      */
     public function searchFlexProductHits(string $searchText): array
     {
-        return $this->queryFlexProductHits($searchText, false)['hits'];
-    }
-
-    /**
-     * One Flex inventory-model search.
-     * Strict mode throws when the response cannot prove whether a match exists.
-     * Non-strict mode preserves the marketplace behaviour of returning no hits.
-     *
-     * @return array{hits: list<array{resource_id: string, name: string}>, raw_count: int, complete: bool}
-     *
-     * @throws FlexSearchUnavailableException
-     */
-    protected function queryFlexProductHits(string $searchText, bool $strict): array
-    {
-        $maxResults = 30;
         $path = config('flex.global_search_path', '/f5/api/search');
         $url = $this->baseUrl . '/' . ltrim($path, '/');
         $params = [
@@ -1261,7 +1102,7 @@ class FlexIntegrationService
             'canIncludeSerialUnits' => 'false',
             'includeDeleted' => 'false',
             'includeClosed' => 'false',
-            'maxResults' => $maxResults,
+            'maxResults' => 30,
         ];
 
         FlexIntegrationDebugLog::step(
@@ -1285,8 +1126,9 @@ class FlexIntegrationService
                 'Collect matches or continue next search scenario',
             );
 
+            $data = $response->json();
+
             if (!$response->successful()) {
-                $data = $response->json();
                 $this->logIntegration(
                     FlexIntegrationLog::ACTION_API_ERROR,
                     FlexIntegrationLog::STATUS_FAILED,
@@ -1297,78 +1139,26 @@ class FlexIntegrationService
                 );
 
                 Log::error('Flex Integration: Product search failed', [
-                    'operation' => 'product_search',
                     'provider_company_id' => $this->providerCompanyId,
                     'rental_request_id' => $this->rentalRequestId,
                     'search_text' => $searchText,
                     'http_status' => $response->status(),
                 ]);
 
-                return $this->failFlexProductHitSearch(
-                    $strict,
-                    'Flex product search failed with HTTP ' . $response->status() . '.',
-                );
+                return [];
             }
 
-            try {
-                $decoded = $this->decodeFlexSearchJson($response);
-            } catch (FlexSearchUnavailableException $e) {
-                $this->logIntegration(
-                    FlexIntegrationLog::ACTION_API_ERROR,
-                    FlexIntegrationLog::STATUS_FAILED,
-                    $url,
-                    $params,
-                    null,
-                    'Flex product search returned invalid JSON.',
-                );
-
-                Log::error('Flex Integration: Product search returned invalid JSON', [
-                    'operation' => 'product_search',
-                    'provider_company_id' => $this->providerCompanyId,
-                    'rental_request_id' => $this->rentalRequestId,
-                    'search_text' => $searchText,
-                ]);
-
-                return $this->failFlexProductHitSearch($strict, 'Flex product search returned invalid JSON.');
-            }
-
-            $interpretation = $this->interpretFlexProductSearchBody($decoded);
-            if (!$interpretation['recognized']) {
-                if ($strict) {
-                    $this->logIntegration(
-                        FlexIntegrationLog::ACTION_API_ERROR,
-                        FlexIntegrationLog::STATUS_FAILED,
-                        $url,
-                        $params,
-                        null,
-                        'Flex product search returned an unexpected response structure.',
-                    );
-
-                    Log::error('Flex Integration: Product search returned an unexpected response', [
-                        'operation' => 'product_search',
-                        'provider_company_id' => $this->providerCompanyId,
-                        'rental_request_id' => $this->rentalRequestId,
-                        'search_text' => $searchText,
-                    ]);
-
-                    throw new FlexSearchUnavailableException(
-                        'Flex product search returned an unexpected response structure.'
-                    );
-                }
-
-                $items = [];
-            } else {
-                $items = $interpretation['items'];
-            }
-
-            $rawCount = count($items);
+            $items = self::normalizeFlexItemArray($data);
             if ($items === []) {
+                $items = $data['content'] ?? $data['results'] ?? [];
+            }
+            if (!is_array($items) || $items === []) {
                 $this->logIntegration(
                     FlexIntegrationLog::ACTION_PRODUCT_NOT_FOUND,
                     FlexIntegrationLog::STATUS_FAILED,
                     $url,
                     $params,
-                    $decoded,
+                    is_array($data) ? $data : null,
                     'No inventory-model results',
                 );
 
@@ -1387,11 +1177,7 @@ class FlexIntegrationService
                     'Continue next search scenario',
                 );
 
-                return [
-                    'hits' => [],
-                    'raw_count' => $rawCount,
-                    'complete' => true,
-                ];
+                return [];
             }
 
             $hits = [];
@@ -1428,46 +1214,16 @@ class FlexIntegrationService
             }
 
             if ($hits === []) {
-                if ($strict && $rawCount >= $maxResults) {
-                    $this->logIntegration(
-                        FlexIntegrationLog::ACTION_SEARCH_PRODUCT,
-                        FlexIntegrationLog::STATUS_FAILED,
-                        $url,
-                        $params,
-                        ['raw_count' => $rawCount, 'max_results' => $maxResults],
-                        'Flex product search hit the result limit without a relevant match; results are incomplete.',
-                    );
-
-                    Log::warning('Flex Integration: Product search results incomplete', [
-                        'operation' => 'product_search',
-                        'provider_company_id' => $this->providerCompanyId,
-                        'rental_request_id' => $this->rentalRequestId,
-                        'search_text' => $searchText,
-                        'raw_count' => $rawCount,
-                        'max_results' => $maxResults,
-                    ]);
-
-                    return [
-                        'hits' => [],
-                        'raw_count' => $rawCount,
-                        'complete' => false,
-                    ];
-                }
-
                 $this->logIntegration(
                     FlexIntegrationLog::ACTION_PRODUCT_NOT_FOUND,
                     FlexIntegrationLog::STATUS_FAILED,
                     $url,
                     $params,
-                    $decoded,
+                    is_array($data) ? $data : null,
                     'No relevant inventory-model hits for search text',
                 );
 
-                return [
-                    'hits' => [],
-                    'raw_count' => $rawCount,
-                    'complete' => true,
-                ];
+                return [];
             }
 
             $this->logIntegration(
@@ -1501,21 +1257,7 @@ class FlexIntegrationService
                 'Merge into unique match list',
             );
 
-            return [
-                'hits' => $hits,
-                'raw_count' => $rawCount,
-                'complete' => $rawCount < $maxResults,
-            ];
-        } catch (FlexSearchUnavailableException $e) {
-            if ($strict) {
-                throw $e;
-            }
-
-            return [
-                'hits' => [],
-                'raw_count' => 0,
-                'complete' => true,
-            ];
+            return $hits;
         } catch (\Throwable $e) {
             $this->logIntegration(
                 FlexIntegrationLog::ACTION_API_ERROR,
@@ -1527,69 +1269,15 @@ class FlexIntegrationService
             );
 
             Log::error('Flex Integration: Product search exception', [
-                'operation' => 'product_search',
                 'provider_company_id' => $this->providerCompanyId,
                 'rental_request_id' => $this->rentalRequestId,
                 'search_text' => $searchText,
                 'error' => $e->getMessage(),
+                'trace' => $e->getTraceAsString(),
             ]);
 
-            return $this->failFlexProductHitSearch(
-                $strict,
-                'Flex product search failed because of a connection error. ' . $e->getMessage(),
-            );
+            return [];
         }
-    }
-
-    /**
-     * @return array{hits: list<array{resource_id: string, name: string}>, raw_count: int, complete: bool}
-     *
-     * @throws FlexSearchUnavailableException
-     */
-    protected function failFlexProductHitSearch(bool $strict, string $reason): array
-    {
-        if ($strict) {
-            throw new FlexSearchUnavailableException($reason);
-        }
-
-        return [
-            'hits' => [],
-            'raw_count' => 0,
-            'complete' => true,
-        ];
-    }
-
-    /**
-     * @return array{recognized: bool, items: list<mixed>}
-     */
-    protected function interpretFlexProductSearchBody(mixed $data): array
-    {
-        if (!is_array($data)) {
-            return ['recognized' => false, 'items' => []];
-        }
-
-        if (array_is_list($data)) {
-            return ['recognized' => true, 'items' => $data];
-        }
-
-        $recognized = array_key_exists('content', $data)
-            || array_key_exists('results', $data)
-            || array_key_exists('data', $data);
-
-        $items = self::normalizeFlexItemArray($data);
-        if ($items === []) {
-            $fallback = $data['content'] ?? $data['results'] ?? [];
-            if (!is_array($fallback)) {
-                return ['recognized' => false, 'items' => []];
-            }
-            $items = $fallback;
-        }
-
-        if (!$recognized && $items === []) {
-            return ['recognized' => false, 'items' => []];
-        }
-
-        return ['recognized' => true, 'items' => $items];
     }
 
     /**
@@ -1715,47 +1403,8 @@ class FlexIntegrationService
             ]);
         }
 
-        // Case 2: multi-strategy search in FLEX inventory by product name.
-        // A failed or incomplete search must not fall through to inventory creation.
-        try {
-            $found = $this->searchFlexProductWithStrategies($displayName);
-        } catch (FlexSearchUnavailableException $e) {
-            Log::error('Flex Integration: Product search unreliable; inventory creation skipped', [
-                'operation' => 'product_search',
-                'provider_company_id' => $this->providerCompanyId,
-                'rental_request_id' => $rentalRequestId,
-                'product_id' => $productId,
-                'error' => $e->getMessage(),
-            ]);
-
-            $this->logIntegration(
-                FlexIntegrationLog::ACTION_SEARCH_PRODUCT,
-                FlexIntegrationLog::STATUS_FAILED,
-                null,
-                [
-                    'operation' => 'product_search',
-                    'product_id' => $productId,
-                    'rental_request_id' => $rentalRequestId,
-                ],
-                ['skipped_creation' => true],
-                $e->getMessage(),
-            );
-
-            FlexIntegrationDebugLog::step(
-                $rentalRequestId,
-                $this->providerCompanyId,
-                'PRODUCT_RESOLVE',
-                'SEARCH_FAILED',
-                [
-                    'product_id' => $productId,
-                    'error' => $e->getMessage(),
-                ],
-                'Skip inventory creation and record the search failure on this product line',
-            );
-
-            throw $e;
-        }
-
+        // Case 2: multi-strategy search in FLEX inventory by product name
+        $found = $this->searchFlexProductWithStrategies($displayName);
         if ($found) {
             $foundId = $found['resource_id'];
             self::persistFlexResourceOnInventory($this->providerCompanyId, $productId, $foundId);
@@ -3656,11 +3305,6 @@ class FlexIntegrationService
         return ['Authorization' => 'Bearer ' . $this->apiKey];
     }
 
-    /**
-     * @return ?string Flex contact id when a completed search finds one; null only when the search completed with no rows
-     *
-     * @throws FlexSearchUnavailableException When the search fails or the body cannot be trusted
-     */
     protected function searchContact(string $searchText): ?string
     {
         $path = config('flex.contact_search_path', '/f5/api/contact/search');
@@ -3675,142 +3319,55 @@ class FlexIntegrationService
                 FlexIntegrationLog::ACTION_CREATE_CLIENT,
                 'Reuse found Flex contact as clientId by name (or create contact if not found)',
             );
-        } catch (\Throwable $e) {
-            $message = 'Contact creation skipped because the Flex contact search could not be completed reliably. ' . $e->getMessage();
-            $this->recordContactSearchFailure($url, null, $message);
 
-            throw new FlexSearchUnavailableException($message, 0, $e);
-        }
-
-        if (!$response->successful()) {
             $data = $response->json();
-            $message = 'Contact creation skipped because the Flex contact search could not be completed reliably. HTTP ' . $response->status() . '.';
-            $this->recordContactSearchFailure(
+
+            if (!$response->successful()) {
+                $this->logIntegration(
+                    FlexIntegrationLog::ACTION_CREATE_CLIENT,
+                    FlexIntegrationLog::STATUS_FAILED,
+                    $url,
+                    $params,
+                    is_array($data) ? $data : ['raw' => $response->body()],
+                    'Contact search HTTP ' . $response->status(),
+                );
+
+                return null;
+            }
+
+            $content = $data['content'] ?? [];
+            if (!is_array($content) || $content === []) {
+                return null;
+            }
+
+            $id = $content[0]['id'] ?? null;
+            if ($id === null || $id === '') {
+                return null;
+            }
+
+            $idStr = (string) $id;
+
+            $this->logIntegration(
+                FlexIntegrationLog::ACTION_CREATE_CLIENT,
+                FlexIntegrationLog::STATUS_SUCCESS,
                 $url,
-                is_array($data) ? $data : ['http_status' => $response->status()],
-                $message,
+                $params,
+                ['clientId' => $idStr, 'matched' => 'search'],
             );
 
-            throw new FlexSearchUnavailableException($message);
-        }
+            return $idStr;
+        } catch (\Throwable $e) {
+            $this->logIntegration(
+                FlexIntegrationLog::ACTION_API_ERROR,
+                FlexIntegrationLog::STATUS_FAILED,
+                $url,
+                $params,
+                null,
+                $e->getMessage(),
+            );
 
-        try {
-            $decoded = $this->decodeFlexSearchJson($response);
-            $id = $this->contactIdFromSearchResponse($decoded);
-        } catch (FlexSearchUnavailableException $e) {
-            $message = 'Contact creation skipped because the Flex contact search could not be completed reliably. ' . $e->getMessage();
-            $this->recordContactSearchFailure($url, null, $message);
-
-            throw new FlexSearchUnavailableException($message, 0, $e);
-        }
-
-        if ($id === null) {
             return null;
         }
-
-        $this->logIntegration(
-            FlexIntegrationLog::ACTION_CREATE_CLIENT,
-            FlexIntegrationLog::STATUS_SUCCESS,
-            $url,
-            $params,
-            ['clientId' => $id, 'matched' => 'search'],
-        );
-
-        return $id;
-    }
-
-    /**
-     * @param  array<string, mixed>|null  $responsePayload
-     */
-    protected function recordContactSearchFailure(string $url, ?array $responsePayload, string $message): void
-    {
-        $this->logIntegration(
-            FlexIntegrationLog::ACTION_CREATE_CLIENT,
-            FlexIntegrationLog::STATUS_FAILED,
-            $url,
-            [
-                'operation' => 'contact_search',
-                'rental_request_id' => $this->rentalRequestId,
-            ],
-            $responsePayload,
-            $message,
-        );
-
-        Log::error('Flex Integration: Contact search failed; contact creation skipped', [
-            'operation' => 'contact_search',
-            'provider_company_id' => $this->providerCompanyId,
-            'rental_request_id' => $this->rentalRequestId,
-            'error' => $message,
-        ]);
-
-        FlexIntegrationDebugLog::step(
-            $this->rentalRequestId ?? 0,
-            $this->providerCompanyId,
-            FlexIntegrationLog::ACTION_CREATE_CLIENT,
-            'FAILED',
-            [
-                'operation' => 'contact_search',
-                'rental_request_id' => $this->rentalRequestId,
-            ],
-            'Stop contact creation; search could not be completed reliably',
-        );
-    }
-
-    /**
-     * Successful contact search bodies are objects with a content list.
-     * The first row is still the selected contact. An empty content list is a completed miss.
-     *
-     * @param  array<mixed>  $decoded
-     *
-     * @throws FlexSearchUnavailableException
-     */
-    protected function contactIdFromSearchResponse(array $decoded): ?string
-    {
-        if (!array_key_exists('content', $decoded) || !is_array($decoded['content']) || !array_is_list($decoded['content'])) {
-            throw new FlexSearchUnavailableException('Flex contact search returned an unexpected response structure.');
-        }
-
-        $content = $decoded['content'];
-        if ($content === []) {
-            return null;
-        }
-
-        $first = $content[0];
-        if (!is_array($first)) {
-            throw new FlexSearchUnavailableException('Flex contact search returned an unexpected response structure.');
-        }
-
-        $id = $first['id'] ?? null;
-        if ($id === null || $id === '') {
-            throw new FlexSearchUnavailableException('Flex contact search returned an unexpected response structure.');
-        }
-
-        return (string) $id;
-    }
-
-    /**
-     * @return array<mixed>
-     *
-     * @throws FlexSearchUnavailableException
-     */
-    protected function decodeFlexSearchJson(Response $response): array
-    {
-        $body = $response->body();
-        if (trim($body) === '') {
-            throw new FlexSearchUnavailableException('Flex search returned an empty response body.');
-        }
-
-        try {
-            $decoded = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
-        } catch (\JsonException $e) {
-            throw new FlexSearchUnavailableException('Flex search returned invalid JSON.', 0, $e);
-        }
-
-        if (!is_array($decoded)) {
-            throw new FlexSearchUnavailableException('Flex search returned an unexpected JSON type.');
-        }
-
-        return $decoded;
     }
 
     protected function getClientResourceTypeId(): ?string
