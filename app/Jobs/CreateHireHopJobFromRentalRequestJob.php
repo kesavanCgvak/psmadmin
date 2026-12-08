@@ -570,44 +570,6 @@ class CreateHireHopJobFromRentalRequestJob
 
                 $stockId = HireHopIntegrationService::resolveHireHopStockId($inventory);
                 if ($stockId === null) {
-                    if (!$inventory) {
-                        $ilog->log(
-                            HireHopIntegrationLog::ACTION_PRODUCT_NOT_MAPPED,
-                            HireHopIntegrationLog::STATUS_SKIPPED,
-                            null,
-                            [
-                                'product_id' => $productId,
-                                'name' => $displayName,
-                                'quantity' => $qty,
-                            ],
-                            null,
-                            'No provider company_inventory row to create HireHop stock from',
-                            $jobId,
-                        );
-                        HireHopIntegrationDebugLog::step(
-                            $rentalJob->id,
-                            $providerId,
-                            'PRODUCT_NOT_MAPPED',
-                            'SKIPPED',
-                            [
-                                'product_id' => $productId,
-                                'name' => $displayName,
-                                'quantity' => $qty,
-                                'hirehop_job_id' => $jobId,
-                                'reason' => 'missing_inventory_row',
-                            ],
-                            'Continue with next product',
-                        );
-                        $missing[] = [
-                            'product_id' => $productId,
-                            'name' => $displayName,
-                            'quantity' => $qty,
-                            'reason' => 'no provider inventory row for HireHop stock create',
-                        ];
-                        $appendStep('Missing provider inventory for HireHop stock create: '.$displayName);
-                        continue;
-                    }
-
                     if (in_array($productId, $uncertainStockCreates, true)) {
                         $ilog->log(
                             HireHopIntegrationLog::ACTION_CREATE_STOCK,
@@ -649,7 +611,7 @@ class CreateHireHopJobFromRentalRequestJob
                         // Log metadata only — never log as if product_id were HireHop API fields.
                         $stockMeta = [
                             'psm_product_id' => $productId,
-                            'psm_company_inventory_id' => $inventory->id,
+                            'psm_company_inventory_id' => $inventory?->id,
                             'hirehop_job_id' => $jobId,
                             'api_fields' => ['ID', 'TITLE'],
                         ];
@@ -662,20 +624,28 @@ class CreateHireHopJobFromRentalRequestJob
                             'POST /modules/stock/save.php with HireHop TITLE/ID fields then persist hirehop_stock_id',
                         );
 
-                        $mapped = $service->ensureHireHopStockMapped($inventory, $product);
+                        $mapped = $service->resolveStockForRentalLine($inventory, $product, $qty);
                         $stockId = $mapped['stock_id'];
-                        $inventory->refresh();
+                        if ($inventory) {
+                            $inventory->refresh();
+                        }
 
+                        $linked = (bool) ($mapped['linked'] ?? false);
                         $ilog->log(
                             HireHopIntegrationLog::ACTION_CREATE_STOCK,
                             HireHopIntegrationLog::STATUS_SUCCESS,
-                            $service->getBaseUrlForLogging().'/modules/stock/save.php',
+                            $linked
+                                ? $service->getBaseUrlForLogging().'/modules/stock/asset_assign_list.php'
+                                : $service->getBaseUrlForLogging().'/modules/stock/save.php',
                             array_merge($stockMeta, [
                                 'created' => $mapped['created'],
+                                'linked' => $linked,
                                 'hirehop_stock_id' => $stockId,
                             ]),
                             ['hirehop_stock_id' => $stockId],
-                            $mapped['created'] ? null : 'Reused mapping created concurrently',
+                            $linked
+                                ? 'Linked existing HireHop stock'
+                                : ($mapped['created'] ? null : 'Reused mapping created concurrently'),
                             $jobId,
                             $stockId,
                         );
@@ -693,14 +663,21 @@ class CreateHireHopJobFromRentalRequestJob
                             'Attach hire item with b{stockId}',
                         );
                         $appendStep(
-                            ($mapped['created'] ? 'Created' : 'Resolved').' HireHop stock '.$stockId.' for '.$displayName
+                            $linked
+                                ? 'Linked existing HireHop stock '.$stockId.' for '.$displayName
+                                : (($mapped['created'] ? 'Created' : 'Resolved').' HireHop stock '.$stockId.' for '.$displayName)
                         );
                     } catch (HireHopApiException $e) {
                         $uncertain = $e->errorCode() === 'NETWORK_TIMEOUT'
                             || $e->errorCode() === 'STOCK_CREATE_UNCERTAIN';
-                        $reason = $uncertain
-                            ? 'stock_creation_uncertain: '.$e->getMessage()
-                            : 'stock create failed: '.$e->getMessage();
+                        $reason = match ($e->errorCode()) {
+                            'NETWORK_TIMEOUT', 'STOCK_CREATE_UNCERTAIN' => 'stock_creation_uncertain: '.$e->getMessage(),
+                            'AMBIGUOUS_HIRE_STOCK' => 'Multiple possible HireHop stock matches.',
+                            'INCOMPLETE_HIRE_STOCK_SEARCH' => 'HireHop catalogue search was incomplete; manual review required.',
+                            'HIRE_STOCK_SEARCH_FAILED' => 'HireHop API temporarily unavailable.',
+                            'PRODUCT_IMPORT_FAILED' => 'Product import failed: '.$e->getMessage(),
+                            default => 'stock create failed: '.$e->getMessage(),
+                        };
 
                         $ilog->log(
                             HireHopIntegrationLog::ACTION_CREATE_STOCK,
@@ -708,7 +685,7 @@ class CreateHireHopJobFromRentalRequestJob
                             $service->getBaseUrlForLogging().'/modules/stock/save.php',
                             [
                                 'psm_product_id' => $productId,
-                                'psm_company_inventory_id' => $inventory->id,
+                                'psm_company_inventory_id' => $inventory?->id,
                                 'hirehop_job_id' => $jobId,
                             ],
                             null,
@@ -736,11 +713,7 @@ class CreateHireHopJobFromRentalRequestJob
                             'quantity' => $qty,
                             'reason' => $reason,
                         ];
-                        $appendStep(
-                            $uncertain
-                                ? 'HireHop stock create uncertain: '.$displayName
-                                : 'HireHop stock create failed: '.$e->getMessage()
-                        );
+                        $appendStep($displayName.' ('.$reason.')');
                         continue;
                     } catch (\Throwable $e) {
                         $ilog->log(
@@ -749,7 +722,7 @@ class CreateHireHopJobFromRentalRequestJob
                             $service->getBaseUrlForLogging().'/modules/stock/save.php',
                             [
                                 'psm_product_id' => $productId,
-                                'psm_company_inventory_id' => $inventory->id,
+                                'psm_company_inventory_id' => $inventory?->id,
                                 'hirehop_job_id' => $jobId,
                             ],
                             null,
