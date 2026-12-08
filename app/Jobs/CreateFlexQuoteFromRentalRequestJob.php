@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Exceptions\FlexSearchUnavailableException;
 use App\Models\Equipment;
 use App\Models\FlexIntegrationLog;
 use App\Models\FlexSalesQuoteSyncLog;
@@ -261,6 +262,8 @@ class CreateFlexQuoteFromRentalRequestJob
             $quote = $service->createSalesQuote($rentalJob, $flexClientId);
             $quoteId = $quote['id'];
             $quoteNumber = $quote['number'];
+            // Commit the quote id before venue, notes, or equipment calls.
+            $this->persistFlexQuoteIdentity($supplyJob, $quoteId, $quoteNumber);
             $appendStep('Sales quote created in Flex');
 
             FlexIntegrationDebugLog::step(
@@ -318,11 +321,44 @@ class CreateFlexQuoteFromRentalRequestJob
 
                 $cachedFlexResourceId = $inventory?->flex_resource_id;
 
-                $flexResourceId = $service->resolveFlexResourceForProduct(
-                    $displayName,
-                    $cachedFlexResourceId !== null && $cachedFlexResourceId !== '' ? (string) $cachedFlexResourceId : null,
-                    (int) $product->id,
-                );
+                try {
+                    $flexResourceId = $service->resolveFlexResourceForProduct(
+                        $displayName,
+                        $cachedFlexResourceId !== null && $cachedFlexResourceId !== '' ? (string) $cachedFlexResourceId : null,
+                        (int) $product->id,
+                    );
+                } catch (FlexSearchUnavailableException $e) {
+                    $missing[] = $displayName . ' (Flex search failed)';
+                    $ilog->log(
+                        FlexIntegrationLog::ACTION_SEARCH_PRODUCT,
+                        FlexIntegrationLog::STATUS_FAILED,
+                        null,
+                        [
+                            'operation' => 'product_search',
+                            'product_id' => $product->id,
+                            'supply_job_id' => $supplyJob->id,
+                            'rental_request_id' => $rentalJob->id,
+                            'quantity' => $qty,
+                        ],
+                        ['skipped_creation' => true],
+                        $e->getMessage(),
+                    );
+                    FlexIntegrationDebugLog::step(
+                        $rentalJob->id,
+                        $providerId,
+                        'PRODUCT_SEARCH',
+                        'FAILED',
+                        [
+                            'product_id' => $product->id,
+                            'quantity' => $qty,
+                            'error' => $e->getMessage(),
+                        ],
+                        'Skip inventory creation for this line; continue with the next product',
+                    );
+                    $appendStep('Flex product search failed; inventory creation skipped: ' . $displayName);
+
+                    continue;
+                }
 
                 if (!$flexResourceId) {
                     $missing[] = $displayName;
@@ -443,10 +479,12 @@ class CreateFlexQuoteFromRentalRequestJob
                 $syncStatus = FlexIntegrationService::SYNC_PARTIAL;
             }
 
-            $supplyJob->flex_sales_quote_id = $quoteId;
-            $supplyJob->flex_sales_quote_number = $quoteNumber;
+            $this->persistFlexQuoteIdentity($supplyJob, $quoteId, $quoteNumber);
             $supplyJob->flex_sync_status = $syncStatus;
             $supplyJob->save();
+
+            $recordedQuoteId = $this->preferStoredExternalId($quoteId, $supplyJob->flex_sales_quote_id);
+            $recordedQuoteNumber = $this->preferStoredExternalId($quoteNumber, $supplyJob->flex_sales_quote_number);
 
             RentalRequestProviderQuote::query()->updateOrCreate(
                 [
@@ -455,8 +493,8 @@ class CreateFlexQuoteFromRentalRequestJob
                 ],
                 [
                     'supply_job_id' => $supplyJob->id,
-                    'flex_quote_id' => $quoteId,
-                    'flex_quote_number' => $quoteNumber,
+                    'flex_quote_id' => $recordedQuoteId,
+                    'flex_quote_number' => $recordedQuoteNumber,
                     'status' => $syncStatus,
                 ],
             );
@@ -464,8 +502,8 @@ class CreateFlexQuoteFromRentalRequestJob
             $syncLog->update([
                 'status' => $syncStatus,
                 'flex_client_id' => $flexClientId,
-                'flex_sales_quote_id' => $quoteId,
-                'flex_sales_quote_number' => $quoteNumber,
+                'flex_sales_quote_id' => $recordedQuoteId,
+                'flex_sales_quote_number' => $recordedQuoteNumber,
                 'products_attached' => $attached,
                 'products_missing' => $missing,
                 'steps' => $steps,
@@ -516,7 +554,11 @@ class CreateFlexQuoteFromRentalRequestJob
                 FlexIntegrationLog::ACTION_API_ERROR,
                 FlexIntegrationLog::STATUS_FAILED,
                 null,
-                null,
+                [
+                    'supply_job_id' => $supplyJob->id,
+                    'rental_request_id' => $rentalJob->id,
+                    'operation' => $e instanceof FlexSearchUnavailableException ? 'contact_search' : 'flex_sync',
+                ],
                 null,
                 $e->getMessage(),
                 $quoteId,
@@ -525,6 +567,9 @@ class CreateFlexQuoteFromRentalRequestJob
             $supplyJob->flex_sync_status = FlexIntegrationService::SYNC_FAILED;
             $supplyJob->save();
 
+            $recordedQuoteId = $this->preferStoredExternalId($quoteId, $supplyJob->flex_sales_quote_id);
+            $recordedQuoteNumber = $this->preferStoredExternalId($quoteNumber, $supplyJob->flex_sales_quote_number);
+
             RentalRequestProviderQuote::query()->updateOrCreate(
                 [
                     'rental_request_id' => $rentalJob->id,
@@ -532,8 +577,8 @@ class CreateFlexQuoteFromRentalRequestJob
                 ],
                 [
                     'supply_job_id' => $supplyJob->id,
-                    'flex_quote_id' => $quoteId,
-                    'flex_quote_number' => $quoteNumber,
+                    'flex_quote_id' => $recordedQuoteId,
+                    'flex_quote_number' => $recordedQuoteNumber,
                     'status' => FlexIntegrationService::SYNC_FAILED,
                 ],
             );
@@ -541,14 +586,50 @@ class CreateFlexQuoteFromRentalRequestJob
             $syncLog->update([
                 'status' => FlexIntegrationService::SYNC_FAILED,
                 'flex_client_id' => $flexClientId,
-                'flex_sales_quote_id' => $quoteId,
-                'flex_sales_quote_number' => $quoteNumber,
+                'flex_sales_quote_id' => $recordedQuoteId,
+                'flex_sales_quote_number' => $recordedQuoteNumber,
                 'products_attached' => $attached,
                 'products_missing' => $missing,
                 'error_message' => $e->getMessage(),
                 'steps' => $steps,
             ]);
         }
+    }
+
+    /**
+     * Store a validated Flex quote id on the supply job before later API calls.
+     * Empty values are ignored. A different id already stored on the row is left unchanged.
+     */
+    protected function persistFlexQuoteIdentity(SupplyJob $supplyJob, ?string $quoteId, ?string $quoteNumber): void
+    {
+        $quoteId = trim((string) $quoteId);
+        if ($quoteId === '') {
+            return;
+        }
+
+        $existing = trim((string) ($supplyJob->flex_sales_quote_id ?? ''));
+        if ($existing !== '' && $existing !== $quoteId) {
+            return;
+        }
+
+        $supplyJob->flex_sales_quote_id = $quoteId;
+        $quoteNumber = trim((string) $quoteNumber);
+        if ($quoteNumber !== '') {
+            $supplyJob->flex_sales_quote_number = $quoteNumber;
+        }
+        $supplyJob->save();
+    }
+
+    protected function preferStoredExternalId(?string $incoming, ?string $stored): ?string
+    {
+        $incoming = trim((string) $incoming);
+        if ($incoming !== '') {
+            return $incoming;
+        }
+
+        $stored = trim((string) $stored);
+
+        return $stored !== '' ? $stored : null;
     }
 
     protected function refreshRentalJobFlexSummary(int $rentalJobId): void

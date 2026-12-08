@@ -384,6 +384,8 @@ class CreateRentmanProjectRequestFromRentalRequestJob
             );
             $projectRequestId = $projectRequest['id'];
             $projectRequestDisplayname = $projectRequest['displayname'];
+            // Commit the project id before equipment attach or notes.
+            $this->persistRentmanProjectIdentity($supplyJob, $projectRequestId, $projectRequestDisplayname);
             $appendStep('Project request created in Rentman');
 
             RentmanIntegrationDebugLog::step(
@@ -500,10 +502,12 @@ class CreateRentmanProjectRequestFromRentalRequestJob
                 $syncStatus = RentmanIntegrationService::SYNC_PARTIAL;
             }
 
-            $supplyJob->rentman_project_request_id = $projectRequestId;
-            $supplyJob->rentman_project_request_displayname = $projectRequestDisplayname;
+            $this->persistRentmanProjectIdentity($supplyJob, $projectRequestId, $projectRequestDisplayname);
             $supplyJob->rentman_sync_status = $syncStatus;
             $supplyJob->save();
+
+            $recordedProjectId = $this->preferStoredExternalId($projectRequestId, $supplyJob->rentman_project_request_id);
+            $recordedDisplayname = $this->preferStoredExternalId($projectRequestDisplayname, $supplyJob->rentman_project_request_displayname);
 
             RentalRequestProviderQuote::query()->updateOrCreate(
                 [
@@ -512,8 +516,8 @@ class CreateRentmanProjectRequestFromRentalRequestJob
                 ],
                 [
                     'supply_job_id' => $supplyJob->id,
-                    'rentman_project_request_id' => $projectRequestId,
-                    'rentman_project_request_displayname' => $projectRequestDisplayname,
+                    'rentman_project_request_id' => $recordedProjectId,
+                    'rentman_project_request_displayname' => $recordedDisplayname,
                     'status' => $syncStatus,
                 ],
             );
@@ -521,8 +525,8 @@ class CreateRentmanProjectRequestFromRentalRequestJob
             $syncLog->update([
                 'status' => $syncStatus,
                 'rentman_contact_id' => $rentmanContactId,
-                'rentman_project_request_id' => $projectRequestId,
-                'rentman_project_request_displayname' => $projectRequestDisplayname,
+                'rentman_project_request_id' => $recordedProjectId,
+                'rentman_project_request_displayname' => $recordedDisplayname,
                 'products_attached' => $attached,
                 'products_missing' => $missing,
                 'steps' => $steps,
@@ -582,6 +586,9 @@ class CreateRentmanProjectRequestFromRentalRequestJob
             $supplyJob->rentman_sync_status = RentmanIntegrationService::SYNC_FAILED;
             $supplyJob->save();
 
+            $recordedProjectId = $this->preferStoredExternalId($projectRequestId, $supplyJob->rentman_project_request_id);
+            $recordedDisplayname = $this->preferStoredExternalId($projectRequestDisplayname, $supplyJob->rentman_project_request_displayname);
+
             RentalRequestProviderQuote::query()->updateOrCreate(
                 [
                     'rental_request_id' => $rentalJob->id,
@@ -589,8 +596,8 @@ class CreateRentmanProjectRequestFromRentalRequestJob
                 ],
                 [
                     'supply_job_id' => $supplyJob->id,
-                    'rentman_project_request_id' => $projectRequestId,
-                    'rentman_project_request_displayname' => $projectRequestDisplayname,
+                    'rentman_project_request_id' => $recordedProjectId,
+                    'rentman_project_request_displayname' => $recordedDisplayname,
                     'status' => RentmanIntegrationService::SYNC_FAILED,
                 ],
             );
@@ -598,14 +605,53 @@ class CreateRentmanProjectRequestFromRentalRequestJob
             $syncLog->update([
                 'status' => RentmanIntegrationService::SYNC_FAILED,
                 'rentman_contact_id' => $rentmanContactId,
-                'rentman_project_request_id' => $projectRequestId,
-                'rentman_project_request_displayname' => $projectRequestDisplayname,
+                'rentman_project_request_id' => $recordedProjectId,
+                'rentman_project_request_displayname' => $recordedDisplayname,
                 'products_attached' => $attached,
                 'products_missing' => $missing,
                 'error_message' => $e->getMessage(),
                 'steps' => $steps,
             ]);
         }
+    }
+
+    /**
+     * Store a validated Rentman project id on the supply job before later API calls.
+     * Empty values are ignored. A different id already stored on the row is left unchanged.
+     */
+    protected function persistRentmanProjectIdentity(
+        SupplyJob $supplyJob,
+        ?string $projectRequestId,
+        ?string $displayname,
+    ): void {
+        $projectRequestId = trim((string) $projectRequestId);
+        if ($projectRequestId === '') {
+            return;
+        }
+
+        $existing = trim((string) ($supplyJob->rentman_project_request_id ?? ''));
+        if ($existing !== '' && $existing !== $projectRequestId) {
+            return;
+        }
+
+        $supplyJob->rentman_project_request_id = $projectRequestId;
+        $displayname = trim((string) $displayname);
+        if ($displayname !== '') {
+            $supplyJob->rentman_project_request_displayname = $displayname;
+        }
+        $supplyJob->save();
+    }
+
+    protected function preferStoredExternalId(?string $incoming, ?string $stored): ?string
+    {
+        $incoming = trim((string) $incoming);
+        if ($incoming !== '') {
+            return $incoming;
+        }
+
+        $stored = trim((string) $stored);
+
+        return $stored !== '' ? $stored : null;
     }
 
     protected function refreshRentalJobRentmanSummary(int $rentalJobId): void
