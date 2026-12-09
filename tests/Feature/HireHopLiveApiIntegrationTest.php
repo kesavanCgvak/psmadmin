@@ -62,8 +62,11 @@ class HireHopLiveApiIntegrationTest extends TestCase
             'database.connections.mysql.database' => $liveDb,
             'hirehop.list_cache_seconds' => 0,
             'hirehop.retry_delay_ms' => 0,
+            'hirehop.retry_max_delay_ms' => 0,
+            'hirehop.max_retries' => 3,
             'hirehop.max_requests_per_minute' => 1000,
             'hirehop.max_requests_per_second' => 1000,
+            'hirehop.rate_wait_timeout_seconds' => 90,
             'hirehop.timeout' => 30,
         ]);
         DB::purge('mysql');

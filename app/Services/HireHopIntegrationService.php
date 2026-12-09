@@ -13,6 +13,8 @@ use App\Models\RentalJobComment;
 use App\Models\SupplyJob;
 use App\Models\User;
 use App\Models\UserProfile;
+use App\Support\CompanyInventorySpecs;
+use App\Support\ProductNormalizer;
 use App\Support\RentalShippingMethods;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
@@ -456,6 +458,388 @@ class HireHopIntegrationService
                 'stock_id' => $stockId,
                 'created' => true,
             ];
+        });
+    }
+
+    /**
+     * Reuse a saved HireHop stock id, link a unique catalogue match, or create stock.
+     *
+     * Catalogue search uses the verified TITLE filter on asset_assign_list. A match is
+     * linked through HireHopInventoryImportService so the provider inventory row and
+     * the existing master product are reused. Stock is created only when that search
+     * is complete and finds no exact match.
+     *
+     * @return array{stock_id: string, created: bool, linked: bool}
+     */
+    public function resolveStockForRentalLine(?Equipment $inventory, Product $product, int $quantity): array
+    {
+        $product->loadMissing('brand');
+        $inventory = $this->reloadProviderInventory($inventory, (int) $product->id);
+        $existing = self::resolveHireHopStockId($inventory);
+        if ($existing !== null && $existing !== '0') {
+            return [
+                'stock_id' => $existing,
+                'created' => false,
+                'linked' => false,
+            ];
+        }
+
+        $matchedStockId = $this->findUniqueCatalogueStockId($product, $inventory);
+        if ($matchedStockId !== null) {
+            return [
+                'stock_id' => $this->persistExistingHireHopStock($inventory, $product, $matchedStockId, $quantity),
+                'created' => false,
+                'linked' => true,
+            ];
+        }
+
+        $inventory = $this->ensureLocalInventory($inventory, $product, $quantity);
+        $created = $this->ensureHireHopStockMapped($inventory, $product);
+
+        return [
+            'stock_id' => $created['stock_id'],
+            'created' => $created['created'],
+            'linked' => false,
+        ];
+    }
+
+    private function reloadProviderInventory(?Equipment $inventory, int $productId): ?Equipment
+    {
+        if ($inventory !== null) {
+            $locked = Equipment::query()
+                ->whereKey($inventory->id)
+                ->where('company_id', $this->providerCompanyId)
+                ->first();
+            if ($locked) {
+                return $locked;
+            }
+        }
+
+        return Equipment::query()
+            ->where('company_id', $this->providerCompanyId)
+            ->where('product_id', $productId)
+            ->first();
+    }
+
+    /**
+     * Exact part number / barcode, then exact normalized title. Null when nothing matches.
+     * Ambiguous or incomplete catalogue pages throw and must not create stock.
+     */
+    private function findUniqueCatalogueStockId(Product $product, ?Equipment $inventory): ?string
+    {
+        $catalogue = $this->catalogueCandidates($product, $inventory);
+        if ($catalogue['complete'] !== true) {
+            throw new HireHopApiException(
+                'HireHop catalogue search was incomplete; manual review required.',
+                422,
+                'INCOMPLETE_HIRE_STOCK_SEARCH'
+            );
+        }
+
+        /** @var list<array<string, mixed>> $rows */
+        $rows = $catalogue['products'];
+        $code = trim((string) ($inventory->software_code ?? ''));
+        if ($code !== '') {
+            $identifierHits = [];
+            foreach ($rows as $row) {
+                $part = trim((string) ($row['part_number'] ?? ''));
+                $barcode = trim((string) ($row['barcode'] ?? ''));
+                $partMatch = $part !== '' && strcasecmp($part, $code) === 0;
+                $barcodeMatch = $barcode !== '' && strcasecmp($barcode, $code) === 0;
+                if (!$partMatch && !$barcodeMatch) {
+                    continue;
+                }
+                $stockId = (string) ($row['hirehop_stock_id'] ?? '');
+                if ($stockId !== '') {
+                    $identifierHits[$stockId] = $stockId;
+                }
+            }
+            if (count($identifierHits) > 1) {
+                throw new HireHopApiException(
+                    'Multiple possible HireHop stock matches.',
+                    422,
+                    'AMBIGUOUS_HIRE_STOCK'
+                );
+            }
+            if (count($identifierHits) === 1) {
+                return (string) array_key_first($identifierHits);
+            }
+        }
+
+        $expected = ProductNormalizer::normalizeFullName(
+            (string) ($product->brand->name ?? ''),
+            (string) ($product->model ?? '')
+        );
+        if ($expected === null || strlen($expected) < 3) {
+            return null;
+        }
+
+        $titleHits = [];
+        foreach ($rows as $row) {
+            $normalized = ProductNormalizer::normalizeFullName(null, (string) ($row['name'] ?? ''));
+            if ($normalized === null || $normalized !== $expected) {
+                continue;
+            }
+            $stockId = (string) ($row['hirehop_stock_id'] ?? '');
+            if ($stockId !== '') {
+                $titleHits[$stockId] = $stockId;
+            }
+        }
+        if (count($titleHits) > 1) {
+            throw new HireHopApiException(
+                'Multiple possible HireHop stock matches.',
+                422,
+                'AMBIGUOUS_HIRE_STOCK'
+            );
+        }
+        if (count($titleHits) === 1) {
+            return (string) array_key_first($titleHits);
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array{products: list<array<string, mixed>>, complete: bool}
+     */
+    private function catalogueCandidates(Product $product, ?Equipment $inventory): array
+    {
+        $terms = [];
+        $title = self::productDisplayName($product);
+        if (mb_strlen($title) >= 2) {
+            $terms[] = $title;
+        }
+        $code = trim((string) ($inventory->software_code ?? ''));
+        if ($code !== '' && mb_strlen($code) >= 2 && strcasecmp($code, $title) !== 0) {
+            $terms[] = $code;
+        }
+        if ($terms === []) {
+            return ['products' => [], 'complete' => true];
+        }
+
+        $byId = [];
+        $complete = true;
+        $rows = max(1, (int) config('hirehop.list_rows_max', 200));
+        foreach ($terms as $term) {
+            try {
+                $page = $this->api->listRentalProducts(1, $rows, $term);
+            } catch (HireHopApiException $e) {
+                throw new HireHopApiException(
+                    'HireHop API temporarily unavailable.',
+                    $e->httpStatus() > 0 ? $e->httpStatus() : 502,
+                    'HIRE_STOCK_SEARCH_FAILED'
+                );
+            }
+
+            $products = is_array($page['products'] ?? null) ? $page['products'] : [];
+            $total = $page['total_records'] ?? null;
+            $pageRows = max(1, (int) ($page['rows'] ?? $rows));
+            if ($total === null) {
+                if (count($products) >= $pageRows) {
+                    $complete = false;
+                }
+            } elseif ((int) $total > count($products)) {
+                $complete = false;
+            }
+
+            foreach ($products as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $stockId = (string) ($row['hirehop_stock_id'] ?? '');
+                if ($stockId !== '') {
+                    $byId[$stockId] = $row;
+                }
+            }
+        }
+
+        return [
+            'products' => array_values($byId),
+            'complete' => $complete,
+        ];
+    }
+
+    private function persistExistingHireHopStock(
+        ?Equipment $inventory,
+        Product $product,
+        string $stockId,
+        int $quantity,
+    ): string {
+        $stockId = HireHopService::canonicalStockId($stockId) ?? '';
+        if ($stockId === '' || $stockId === '0') {
+            throw new HireHopApiException('HireHop stock id is invalid.', 422, 'INVALID_RESPONSE');
+        }
+
+        $companyId = $this->providerCompanyId;
+        $productId = (int) $product->id;
+
+        $prepared = DB::transaction(function () use ($inventory, $productId, $stockId, $companyId) {
+            Product::query()->whereKey($productId)->lockForUpdate()->first();
+
+            $locked = null;
+            if ($inventory !== null) {
+                $locked = Equipment::query()
+                    ->whereKey($inventory->id)
+                    ->where('company_id', $companyId)
+                    ->lockForUpdate()
+                    ->first();
+            }
+            if (!$locked) {
+                $locked = Equipment::query()
+                    ->where('company_id', $companyId)
+                    ->where('product_id', $productId)
+                    ->lockForUpdate()
+                    ->first();
+            }
+
+            if ($locked) {
+                $current = self::resolveHireHopStockId($locked);
+                if ($current !== null && $current !== '0') {
+                    if ($current !== $stockId) {
+                        throw new HireHopApiException(
+                            'This inventory is already linked to a different HireHop product.',
+                            422,
+                            'PRODUCT_IMPORT_FAILED'
+                        );
+                    }
+
+                    return ['stock_id' => $current, 'inventory_id' => (int) $locked->id, 'needs_import' => false];
+                }
+            }
+
+            $taken = Equipment::query()
+                ->where('company_id', $companyId)
+                ->where('hirehop_stock_id', $stockId)
+                ->lockForUpdate()
+                ->first();
+            if ($taken && (int) $taken->product_id === $productId) {
+                return [
+                    'stock_id' => $stockId,
+                    'inventory_id' => (int) $taken->id,
+                    'needs_import' => false,
+                ];
+            }
+            if ($taken) {
+                throw new HireHopApiException(
+                    'This HireHop product is already linked to a different product.',
+                    422,
+                    'PRODUCT_IMPORT_FAILED'
+                );
+            }
+
+            return [
+                'stock_id' => null,
+                'inventory_id' => $locked ? (int) $locked->id : null,
+                'needs_import' => true,
+                'user_id' => (int) ($locked->user_id ?? 0),
+            ];
+        });
+
+        if (($prepared['needs_import'] ?? false) !== true && !empty($prepared['stock_id'])) {
+            return (string) $prepared['stock_id'];
+        }
+
+        $inventoryId = isset($prepared['inventory_id']) ? (int) $prepared['inventory_id'] : 0;
+        if ($inventoryId > 0) {
+            $result = HireHopInventoryImportService::link(
+                $companyId,
+                $inventoryId,
+                $stockId,
+                null,
+                null,
+            );
+        } else {
+            $userId = (int) ($prepared['user_id'] ?? 0);
+            if ($userId < 1) {
+                $userId = (int) User::query()
+                    ->where('company_id', $companyId)
+                    ->orderBy('id')
+                    ->value('id');
+            }
+            if ($userId < 1) {
+                throw new HireHopApiException(
+                    'Product import failed: no provider user owns this inventory.',
+                    422,
+                    'PRODUCT_IMPORT_FAILED'
+                );
+            }
+
+            $result = HireHopInventoryImportService::import(
+                $companyId,
+                $userId,
+                $stockId,
+                max(1, $quantity),
+                null,
+                true,
+                $productId,
+            );
+        }
+
+        $saved = HireHopService::canonicalStockId($result['body']['hirehop_stock_id'] ?? null);
+        if (($result['body']['success'] ?? false) === true && $saved !== null && $saved !== '0') {
+            return $saved;
+        }
+
+        $again = Equipment::query()
+            ->where('company_id', $companyId)
+            ->where('product_id', $productId)
+            ->where('hirehop_stock_id', $stockId)
+            ->first();
+        if ($again) {
+            return $stockId;
+        }
+
+        $message = trim((string) ($result['body']['message'] ?? 'Product import failed.'));
+        throw new HireHopApiException(
+            $message !== '' ? $message : 'Product import failed.',
+            422,
+            'PRODUCT_IMPORT_FAILED'
+        );
+    }
+
+    private function ensureLocalInventory(?Equipment $inventory, Product $product, int $quantity): Equipment
+    {
+        return DB::transaction(function () use ($inventory, $product, $quantity) {
+            Product::query()->whereKey($product->id)->lockForUpdate()->first();
+
+            $locked = null;
+            if ($inventory !== null) {
+                $locked = Equipment::query()
+                    ->whereKey($inventory->id)
+                    ->where('company_id', $this->providerCompanyId)
+                    ->lockForUpdate()
+                    ->first();
+            }
+            if (!$locked) {
+                $locked = Equipment::query()
+                    ->where('company_id', $this->providerCompanyId)
+                    ->where('product_id', $product->id)
+                    ->lockForUpdate()
+                    ->first();
+            }
+            if ($locked) {
+                return $locked;
+            }
+
+            $userId = (int) User::query()
+                ->where('company_id', $this->providerCompanyId)
+                ->orderBy('id')
+                ->value('id');
+            if ($userId < 1) {
+                throw new HireHopApiException(
+                    'Product import failed: no provider user owns this inventory.',
+                    422,
+                    'PRODUCT_IMPORT_FAILED'
+                );
+            }
+
+            return Equipment::query()->create(array_merge([
+                'user_id' => $userId,
+                'company_id' => $this->providerCompanyId,
+                'product_id' => $product->id,
+                'quantity' => max(1, $quantity),
+                'rental_price' => 0,
+            ], CompanyInventorySpecs::attributesFromProduct($product)));
         });
     }
 

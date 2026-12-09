@@ -36,6 +36,11 @@ class HireHopProductImportTest extends TestCase
             'hirehop.list_rows_default' => 20,
             'hirehop.list_cache_seconds' => 60,
             'hirehop.retry_delay_ms' => 0,
+            'hirehop.retry_max_delay_ms' => 0,
+            'hirehop.max_retries' => 3,
+            'hirehop.max_requests_per_minute' => 1000,
+            'hirehop.max_requests_per_second' => 1000,
+            'hirehop.rate_wait_timeout_seconds' => 1,
         ]);
     }
 

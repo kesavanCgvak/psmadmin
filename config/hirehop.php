@@ -109,19 +109,43 @@ return [
     'list_cache_seconds' => (int) env('HIREHOP_LIST_CACHE_SECONDS', 60),
 
     /*
-    | One retry for an idempotent product read after HTTP 429 or HireHop error
-    | 327. Import writes / job writes are not retried. 5000 matches HireHop's
-    | loop guidance.
+    | Base delay before retrying after HTTP 429 / HireHop error 327 / transient
+    | GET failures. Doubled on each attempt (exponential backoff), capped by
+    | retry_max_delay_ms. When X-RateLimit-Available is present, the later of
+    | that time and the backoff delay is used. 5000 matches HireHop loop guidance.
     */
     'retry_delay_ms' => (int) env('HIREHOP_RETRY_DELAY_MS', 5000),
+
+    'retry_max_delay_ms' => (int) env('HIREHOP_RETRY_MAX_DELAY_MS', 60000),
+
+    /*
+    | Maximum attempts per API call (initial try + retries). Rate-limit responses
+    | (429 / error 327) are retried for reads and writes — HireHop rejected the
+    | request so creates are safe to repeat. Network timeouts retry for GET only.
+    */
+    'max_retries' => (int) env('HIREHOP_MAX_RETRIES', 3),
+
+    /*
+    | Maximum time spent waiting for a local rate-limit slot before failing.
+    */
+    'rate_wait_timeout_seconds' => (int) env('HIREHOP_RATE_WAIT_TIMEOUT_SECONDS', 90),
 
     'log_response_preview_max' => (int) env('HIREHOP_LOG_RESPONSE_PREVIEW_MAX', 8000),
 
     /*
     | Client-side guardrails matching HireHop's documented 60/min and 3/sec limits.
     | Tests may raise these to exercise multi-call flows without artificial 429s.
+    | Failed requests are counted locally (slot reserved before the HTTP call) and
+    | HireHop also counts failures toward X-Request-Count.
     */
     'max_requests_per_minute' => (int) env('HIREHOP_MAX_REQUESTS_PER_MINUTE', 60),
 
     'max_requests_per_second' => (int) env('HIREHOP_MAX_REQUESTS_PER_SECOND', 3),
+
+    /*
+    | Short TTL for categories_list responses. Stock creates in a multi-product
+    | rental sync call listCategories() once per unmapped product; caching avoids
+    | repeated live catalogue lookups within the same sync window.
+    */
+    'categories_cache_seconds' => (int) env('HIREHOP_CATEGORIES_CACHE_SECONDS', 120),
 ];
