@@ -3,12 +3,32 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Services\AdminDashboardService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 
 class DashboardController extends Controller
 {
-    public function index()
+    public function __construct(private AdminDashboardService $dashboardService) {}
+
+    public function index(Request $request)
     {
-        return view('admin.dashboard');
+        $range = $this->dashboardService->normalizeRange((string) $request->query('range', 'this_month'));
+
+        // Payment settings call Cache::flush(), which also clears this key.
+        $dashboard = Cache::remember(
+            'admin.dashboard.summary.'.$range,
+            now()->addMinutes(10),
+            fn () => $this->dashboardService->build($range)
+        );
+
+        $dashboard['audience']['online_now'] = $this->dashboardService->onlineNow();
+        $dashboard['audience']['signed_in_today'] = $this->dashboardService->signedInToday();
+
+        return view('dashboard', [
+            'dashboard' => $dashboard,
+            'range' => $range,
+            'rangeOptions' => AdminDashboardService::RANGES,
+        ]);
     }
 }
