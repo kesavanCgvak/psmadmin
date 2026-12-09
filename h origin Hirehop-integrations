@@ -1,0 +1,15 @@
+[33mcommit 614fa76f9ff5c71582b982f9a7e5843e241ab229[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mHirehop-integrations[m[33m)[m
+Author: kesavanCgvak <kesavan@cgvak.com>
+Date:   Tue Dec 8 23:03:01 2026 +0530
+
+    Revert "Worked on  rental software integrations ehancements"
+    
+    This reverts commit ba0a80d865e92a7bdc5d547906732e57ff7d8ae3.
+
+ app/Exceptions/FlexSearchUnavailableException.php  |    9 [31m-[m
+ app/Jobs/CreateFlexQuoteFromRentalRequestJob.php   |  113 [32m+[m[31m-[m
+ ...teRentmanProjectRequestFromRentalRequestJob.php |   66 [32m+[m[31m-[m
+ app/Services/FlexIntegrationService.php            |  553 [32m+[m[31m--------[m
+ tests/Feature/FlexSearchSafetyTest.php             | 1280 [31m--------------------[m
+ tests/Feature/RentmanProjectIdPersistenceTest.php  |  367 [31m------[m
+ 6 files changed, 81 insertions(+), 2307 deletions(-)
