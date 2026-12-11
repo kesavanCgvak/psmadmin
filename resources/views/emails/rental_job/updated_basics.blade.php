@@ -14,7 +14,8 @@
         <tr style="background-color: #726d6c;">
             <td style="text-align: center; padding: 20px;">
                 <img src="{{ asset('images/logo-white.png') }}" alt="Pro Subrental Marketplace"
-                    style="max-width: 200px; height: auto;">
+                    width="200" height="51"
+                    style="width: 200px; max-width: 100%; height: auto; display: block; margin: 0 auto; border: 0;">
             </td>
         </tr>
         <!-- Body -->

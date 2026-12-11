@@ -11,7 +11,8 @@
             <td style="text-align: center; padding: 20px;">
                 @if($logo_url)
                     <img src="{{ $logo_url }}" alt="Pro Subrental Marketplace"
-                        style="max-width: 200px; height: auto;">
+                        width="200" height="51"
+                        style="width: 200px; max-width: 100%; height: auto; display: block; margin: 0 auto; border: 0;">
                 @else
                     <strong style="color: #ffffff;">Pro Subrental Marketplace</strong>
                 @endif

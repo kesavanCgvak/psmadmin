@@ -8,7 +8,7 @@
     <table width="100%" cellpadding="0" cellspacing="0" style="max-width: 650px; margin: 0 auto; background-color: #ffffff; border-radius: 6px; overflow: hidden; box-shadow: 0 0 10px rgba(0,0,0,0.08);">
         <tr style="background-color: #726d6c;">
             <td style="text-align: center; padding: 20px;">
-                <img src="{{ asset('images/logo-white.png') }}" alt="Pro Subrental Marketplace" style="max-width: 200px; height: auto;">
+                <img src="{{ asset('images/logo-white.png') }}" alt="Pro Subrental Marketplace" width="200" height="51" style="width: 200px; max-width: 100%; height: auto; display: block; margin: 0 auto; border: 0;">
             </td>
         </tr>
         <tr>
