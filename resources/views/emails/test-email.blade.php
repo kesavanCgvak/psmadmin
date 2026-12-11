@@ -13,6 +13,9 @@
         <!-- Header -->
         <tr style="background-color: #726d6c;">
             <td style="text-align: center; padding: 20px;">
+                <img src="{{ $logo_url }}" alt="Pro Subrental Marketplace"
+                    width="200" height="51"
+                    style="width: 200px; max-width: 100%; height: auto; display: block; margin: 0 auto; border: 0;">
                 <h1 style="color: #ffffff; margin: 0; font-size: 24px;">Test Email</h1>
             </td>
         </tr>
