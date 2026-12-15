@@ -16,6 +16,7 @@
             <h3 class="card-title">Conversation history</h3>
         </div>
         <div class="card-body">
+            <x-admin.collapsible-filters>
             <form method="GET" action="{{ route('admin.chatbot.conversations.index') }}" class="mb-4">
                 <div class="row">
                     <div class="col-md-4">
@@ -47,6 +48,7 @@
                     </div>
                 </div>
             </form>
+            </x-admin.collapsible-filters>
 
             <div class="table-responsive">
                 <table id="chatbotConversationsTable" class="table table-bordered table-striped">

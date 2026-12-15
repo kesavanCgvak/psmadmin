@@ -38,6 +38,7 @@
         </div>
         <div class="card-body">
             {{-- Filters --}}
+            <x-admin.collapsible-filters>
             <form method="GET" action="{{ route('admin.email-logs.index') }}" class="mb-4">
                 <div class="row">
                     <div class="col-md-2">
@@ -89,6 +90,7 @@
                     </div>
                 </div>
             </form>
+            </x-admin.collapsible-filters>
 
             <div class="table-responsive">
                 <table id="emailLogsTable" class="table table-bordered table-striped">

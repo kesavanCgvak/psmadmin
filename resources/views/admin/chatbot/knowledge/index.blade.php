@@ -28,6 +28,7 @@
             </div>
         </div>
         <div class="card-body">
+            <x-admin.collapsible-filters>
             <form method="GET" action="{{ route('admin.chatbot.knowledge.index') }}" class="mb-4">
                 <div class="row">
                     <div class="col-md-4">
@@ -66,6 +67,7 @@
                     </div>
                 </div>
             </form>
+            </x-admin.collapsible-filters>
 
             <div class="table-responsive">
                 <table id="chatbotKnowledgeTable" class="table table-bordered table-striped">

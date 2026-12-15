@@ -48,6 +48,10 @@ class User extends Authenticatable implements JWTSubject
     protected $hidden = [
         'password',
         'remember_token',
+        'hubspot_contact_id',
+        'hubspot_sync_status',
+        'hubspot_synced_at',
+        'hubspot_sync_error',
     ];
 
     /**
@@ -62,6 +66,7 @@ class User extends Authenticatable implements JWTSubject
             'last_seen_at' => 'datetime',
             'password' => 'hashed',
             'subscription_ends_at' => 'datetime',
+            'hubspot_synced_at' => 'datetime',
         ];
     }
 

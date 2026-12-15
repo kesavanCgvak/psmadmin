@@ -35,6 +35,7 @@
             </h3>
         </div>
         <div class="card-body">
+            <x-admin.collapsible-filters>
             <div class="row mb-3">
                 <div class="col-md-3">
                     <label for="statusFilter">Status</label>
@@ -47,6 +48,7 @@
                     </select>
                 </div>
             </div>
+            </x-admin.collapsible-filters>
 
             <table id="psmSubmissionsTable" class="table table-bordered table-striped table-sm" style="width:100%">
                 <thead>

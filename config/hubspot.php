@@ -19,6 +19,10 @@ return [
     */
     'access_token' => env('HUBSPOT_ACCESS_TOKEN'),
 
+    'timeout' => (int) env('HUBSPOT_TIMEOUT', 15),
+
+    'connect_timeout' => (int) env('HUBSPOT_CONNECT_TIMEOUT', 5),
+
     /*
     |--------------------------------------------------------------------------
     | Contact Property Mapping
@@ -54,4 +58,3 @@ return [
         'value' => env('HUBSPOT_LEGAL_BASIS', 'Legitimate interest – existing customer'),
     ],
 ];
-

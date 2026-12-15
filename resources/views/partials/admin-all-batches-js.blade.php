@@ -16,7 +16,7 @@ function attachAdminAllBatches(table) {
         var style = document.createElement('style');
         style.id = 'admin-all-browser-style';
         style.textContent = ''
-            + '.admin-all-browser{margin-bottom:.75rem;padding:.75rem 1rem;background:#f8f9fa;border:1px solid #e3e6ea;border-radius:.25rem;}'
+            + '.admin-all-browser{margin-bottom:.75rem;padding:.75rem 1rem;background:var(--psm-surface-2);border:1px solid var(--psm-border);border-radius:12px;color:var(--psm-text);}'
             + '.admin-all-browser__controls{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;}'
             + '.admin-all-active .dataTables_paginate{display:none;}'
             + '.admin-all-sentinel{height:1px;}';

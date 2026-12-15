@@ -2,19 +2,30 @@
 
 namespace App\Services;
 
+use App\Exceptions\HubSpotSyncException;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Throwable;
 
 class HubSpotService
 {
     protected string $baseUrl;
+
     protected ?string $accessToken;
+
+    protected int $timeout;
+
+    protected int $connectTimeout;
 
     public function __construct()
     {
-        $this->baseUrl = rtrim(Config::get('hubspot.base_url', 'https://api.hubapi.com'), '/');
+        $this->baseUrl = rtrim((string) Config::get('hubspot.base_url', 'https://api.hubapi.com'), '/');
         $this->accessToken = Config::get('hubspot.access_token');
+        $this->timeout = max(1, (int) Config::get('hubspot.timeout', 15));
+        $this->connectTimeout = max(1, (int) Config::get('hubspot.connect_timeout', 5));
     }
 
     /**
@@ -22,37 +33,77 @@ class HubSpotService
      */
     public function isConfigured(): bool
     {
-        return !empty($this->accessToken);
+        return ! empty($this->accessToken);
     }
 
     /**
-     * Check if a contact already exists in HubSpot by email.
-     *
-     * Returns:
-     * - true  => contact exists
-     * - false => contact does not exist
-     * - null  => unknown (API failure or misconfiguration)
-     *
-     * @param  array<string, mixed>  $context  Optional tracing context (user_id, company_id, correlation_id, etc.)
+     * Remove tokens and authorization material from text that may be logged.
      */
-    public function contactExists(string $email, array $context = []): ?bool
+    public static function sanitize(?string $value): string
     {
-        $logContext = array_merge($context, [
-            'email' => $email,
-            'timestamp' => now()->toIso8601String(),
-        ]);
+        $value = (string) $value;
+        $value = preg_replace('/Bearer\s+\S+/i', 'Bearer [redacted]', $value) ?? $value;
+        $value = preg_replace('/pat-[A-Za-z0-9\-]+/i', '[redacted]', $value) ?? $value;
+        $value = preg_replace('/(access_token|authorization)(["\'\s:=]+)[^\s,"\']+/i', '$1$2[redacted]', $value) ?? $value;
 
-        Log::info('Checking if HubSpot contact exists for email.', $logContext);
+        return mb_substr($value, 0, 2000);
+    }
 
-        if (!$this->isConfigured()) {
-            Log::warning('HubSpot contact existence check skipped: missing access token.', array_merge($logContext, [
-                'hubspot_configured' => false,
-            ]));
-            return null;
+    /**
+     * Create a contact or update the contact that already uses this email.
+     *
+     * @param  array<string, mixed>  $properties
+     * @param  array<string, mixed>  $context
+     * @return array{id: string, reused: bool}
+     */
+    public function upsertContact(string $email, array $properties, ?string $knownContactId, array $context = []): array
+    {
+        if (! $this->isConfigured()) {
+            throw new HubSpotSyncException('HubSpot access token is not configured.', 0, false);
         }
 
-        $path = '/crm/v3/objects/contacts/search';
-        $fullUrl = $this->baseUrl . $path;
+        if ($knownContactId !== null && $knownContactId !== '') {
+            try {
+                $this->updateContact($knownContactId, $properties, $context);
+
+                return ['id' => $knownContactId, 'reused' => true];
+            } catch (HubSpotSyncException $e) {
+                if ($e->status !== 404) {
+                    throw $e;
+                }
+            }
+        }
+
+        $existingId = $this->findContactIdByEmail($email, $context);
+        if ($existingId !== null) {
+            $this->updateContact($existingId, $properties, $context);
+
+            return ['id' => $existingId, 'reused' => true];
+        }
+
+        try {
+            return ['id' => $this->createContact($properties, $context), 'reused' => false];
+        } catch (HubSpotSyncException $e) {
+            if ($e->status !== 409) {
+                throw $e;
+            }
+
+            $conflictId = $e->contactId ?: $this->findContactIdByEmail($email, $context);
+            if ($conflictId === null) {
+                throw $e;
+            }
+
+            $this->updateContact($conflictId, $properties, $context);
+
+            return ['id' => $conflictId, 'reused' => true];
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    public function findContactIdByEmail(string $email, array $context = []): ?string
+    {
         $payload = [
             'filterGroups' => [
                 [
@@ -69,126 +120,158 @@ class HubSpotService
             'properties' => ['email'],
         ];
 
-        Log::info('HubSpot API request - contact search.', array_merge($logContext, [
-            'url' => $fullUrl,
-            'payload' => $payload,
-        ]));
-
-        try {
-            $response = Http::withToken($this->accessToken)
-                ->baseUrl($this->baseUrl)
-                ->post($path, $payload);
-
-            $status = $response->status();
-            $body = $response->body();
-
-            Log::info('HubSpot API response - contact search.', array_merge($logContext, [
-                'status' => $status,
-                'body' => $body,
-            ]));
-
-            if ($response->failed()) {
-                Log::error('HubSpot contact search failed.', array_merge($logContext, [
-                    'url' => $fullUrl,
-                    'payload' => $payload,
-                    'status' => $status,
-                    'body' => $body,
-                ]));
-                return null;
-            }
-
-            $data = $response->json();
-            $results = $data['results'] ?? [];
-            $exists = !empty($results);
-
-            Log::info('HubSpot contact existence check result.', array_merge($logContext, [
-                'exists' => $exists,
-                'result_count' => is_array($results) ? count($results) : 0,
-            ]));
-
-            return $exists;
-        } catch (\Throwable $e) {
-            Log::error('HubSpot contact search exception.', array_merge($logContext, [
-                'error' => $e->getMessage(),
-                'exception_class' => get_class($e),
-            ]));
-
+        $response = $this->request('POST', '/crm/v3/objects/contacts/search', $payload, $context, 'contact_search');
+        $results = $response->json('results');
+        if (! is_array($results) || $results === []) {
             return null;
         }
+
+        $id = $results[0]['id'] ?? null;
+
+        return $id === null || $id === '' ? null : (string) $id;
     }
 
     /**
-     * Create a new contact in HubSpot.
-     *
-     * On failure, logs the error and returns false.
-     *
      * @param  array<string, mixed>  $properties
-     * @param  array<string, mixed>  $context  Optional tracing context (user_id, company_id, correlation_id, etc.)
+     * @param  array<string, mixed>  $context
      */
-    public function createContact(array $properties, array $context = []): bool
+    public function createContact(array $properties, array $context = []): string
     {
+        $response = $this->request(
+            'POST',
+            '/crm/v3/objects/contacts',
+            ['properties' => $properties],
+            $context,
+            'contact_create'
+        );
+
+        $id = $response->json('id');
+        if ($id === null || $id === '') {
+            throw new HubSpotSyncException('HubSpot create contact response did not include a contact id.', $response->status(), false);
+        }
+
+        return (string) $id;
+    }
+
+    /**
+     * @param  array<string, mixed>  $properties
+     * @param  array<string, mixed>  $context
+     */
+    public function updateContact(string $contactId, array $properties, array $context = []): void
+    {
+        $this->request(
+            'PATCH',
+            '/crm/v3/objects/contacts/'.rawurlencode($contactId),
+            ['properties' => $properties],
+            $context,
+            'contact_update'
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @param  array<string, mixed>  $context
+     */
+    private function request(string $method, string $path, array $payload, array $context, string $operation): Response
+    {
+        $started = microtime(true);
         $logContext = array_merge($context, [
+            'operation' => $operation,
+            'url' => $this->baseUrl.$path,
             'timestamp' => now()->toIso8601String(),
         ]);
 
-        if (!$this->isConfigured()) {
-            Log::warning('HubSpot contact creation skipped: missing access token.', array_merge($logContext, [
-                'payload' => ['properties' => $properties],
-                'hubspot_configured' => false,
-            ]));
-            return false;
-        }
-
-        $path = '/crm/v3/objects/contacts';
-        $fullUrl = $this->baseUrl . $path;
-        $payload = ['properties' => $properties];
-
-        Log::info('HubSpot API request - create contact.', array_merge($logContext, [
-            'url' => $fullUrl,
+        Log::info('HubSpot API request initiated.', array_merge($logContext, [
             'payload' => $payload,
         ]));
 
         try {
-            $response = Http::withToken($this->accessToken)
-                ->baseUrl($this->baseUrl)
-                ->post($path, $payload);
+            $pending = Http::withToken((string) $this->accessToken)
+                ->acceptJson()
+                ->timeout($this->timeout)
+                ->connectTimeout($this->connectTimeout)
+                ->baseUrl($this->baseUrl);
 
-            $status = $response->status();
-            $body = $response->body();
-
-            Log::info('HubSpot API response - create contact.', array_merge($logContext, [
-                'status' => $status,
-                'body' => $body,
-            ]));
-
-            if ($response->failed()) {
-                Log::error('HubSpot contact creation failed.', array_merge($logContext, [
-                    'url' => $fullUrl,
-                    'payload' => $payload,
-                    'status' => $status,
-                    'body' => $body,
-                    'final_status' => 'failed',
-                ]));
-                return false;
-            }
-
-            Log::info('HubSpot contact created successfully.', array_merge($logContext, [
-                'payload' => $payload,
-                'hubspot_response' => $response->json(),
-                'status' => $status,
-                'final_status' => 'success',
-            ]));
-
-            return true;
-        } catch (\Throwable $e) {
-            Log::error('HubSpot contact creation exception.', array_merge($logContext, [
-                'payload' => $payload,
-                'error' => $e->getMessage(),
-                'exception_class' => get_class($e),
-                'final_status' => 'failed_exception',
-            ]));
-
-            return false;
+            $response = match (strtoupper($method)) {
+                'PATCH' => $pending->patch($path, $payload),
+                'GET' => $pending->get($path, $payload),
+                default => $pending->post($path, $payload),
+            };
+        } catch (ConnectionException $e) {
+            $this->logFailed($logContext, $started, 0, $e->getMessage());
+            throw new HubSpotSyncException(self::sanitize($e->getMessage()), 0, true);
+        } catch (Throwable $e) {
+            $this->logFailed($logContext, $started, 0, $e->getMessage());
+            throw new HubSpotSyncException(self::sanitize($e->getMessage()), 0, true);
         }
+
+        $durationMs = $this->durationMs($started);
+        $status = $response->status();
+
+        if ($response->failed()) {
+            $message = $this->responseMessage($response);
+            $this->logFailed($logContext, $started, $status, $message, $response->json('id'));
+
+            throw new HubSpotSyncException(
+                self::sanitize($message),
+                $status,
+                $this->isRetryableStatus($status),
+                $status === 409 ? $this->conflictContactId($response) : null,
+            );
+        }
+
+        Log::info('HubSpot API request completed.', array_merge($logContext, [
+            'status' => $status,
+            'duration_ms' => $durationMs,
+            'hubspot_contact_id' => $response->json('id') ?? ($response->json('results.0.id') ?? null),
+        ]));
+
+        return $response;
+    }
+
+    /**
+     * @param  array<string, mixed>  $logContext
+     */
+    private function logFailed(array $logContext, float $started, int $status, string $message, mixed $contactId = null): void
+    {
+        Log::error('HubSpot API request failed.', array_merge($logContext, [
+            'status' => $status,
+            'duration_ms' => $this->durationMs($started),
+            'error' => self::sanitize($message),
+            'hubspot_contact_id' => $contactId !== null && $contactId !== '' ? (string) $contactId : null,
+        ]));
+    }
+
+    private function durationMs(float $started): int
+    {
+        return (int) round((microtime(true) - $started) * 1000);
+    }
+
+    private function isRetryableStatus(int $status): bool
+    {
+        return $status === 408 || $status === 425 || $status === 429 || $status >= 500;
+    }
+
+    private function responseMessage(Response $response): string
+    {
+        $message = $response->json('message');
+        if (is_string($message) && $message !== '') {
+            return $message;
+        }
+
+        return 'HubSpot request failed with HTTP '.$response->status();
+    }
+
+    private function conflictContactId(Response $response): ?string
+    {
+        $message = $response->json('message');
+        $message = is_string($message) ? $message : $response->body();
+        if (preg_match('/Existing ID:\s*(\d+)/i', $message, $matches) === 1) {
+            return $matches[1];
+        }
+
+        $id = $response->json('id') ?? $response->json('identityProfile.vid');
+
+        return $id === null || $id === '' ? null : (string) $id;
     }
 }

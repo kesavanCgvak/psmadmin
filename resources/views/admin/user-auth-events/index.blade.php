@@ -23,6 +23,7 @@
             </div>
         </div>
         <div class="card-body">
+            <x-admin.collapsible-filters>
             <form method="GET" action="{{ route('admin.user-auth-events.index') }}" class="mb-3 p-3 border rounded bg-light">
                 <div class="row">
                     <div class="col-md-6 col-lg-2">
@@ -79,6 +80,7 @@
                     </div>
                 </div>
             </form>
+            </x-admin.collapsible-filters>
 
             <div class="alert alert-light border mb-3 py-2">
                 <small class="text-muted">

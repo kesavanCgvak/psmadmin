@@ -23,6 +23,8 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use JeroenNoten\LaravelAdminLte\Events\DarkModeWasToggled;
+use JeroenNoten\LaravelAdminLte\Events\ReadingDarkModePreference;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -46,6 +48,23 @@ class AppServiceProvider extends ServiceProvider
         // AdminLTE uses Bootstrap 4 — avoid Laravel's default Tailwind pagination
         // (Tailwind classes/SVGs are not loaded, which causes oversized chevrons).
         Paginator::useBootstrapFour();
+
+        Event::listen(ReadingDarkModePreference::class, function (ReadingDarkModePreference $event) {
+            $theme = request()->cookie('psm_theme');
+            if ($theme === 'dark') {
+                $event->darkMode->enable();
+            } elseif ($theme === 'light') {
+                $event->darkMode->disable();
+            }
+        });
+
+        Event::listen(DarkModeWasToggled::class, function (DarkModeWasToggled $event) {
+            cookie()->queue(cookie(
+                'psm_theme',
+                $event->darkMode->isEnabled() ? 'dark' : 'light',
+                60 * 24 * 400
+            ));
+        });
 
         Equipment::observe(EquipmentObserver::class);
 

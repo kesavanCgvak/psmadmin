@@ -9,13 +9,18 @@ use App\Jobs\SyncUserToHubSpot;
 use App\Models\City;
 use App\Models\Company;
 use App\Models\CompanyRating;
+use App\Models\Equipment;
+use App\Models\Product;
 use App\Models\Setting;
 use App\Models\Subscription;
 use App\Models\SupportSession;
 use App\Models\User;
 use App\Services\AuthEventLogger;
+use App\Services\HubSpotService;
 use App\Services\ReferralService;
 use App\Services\StripeSubscriptionService;
+use App\Support\CompanyInventorySpecs;
+use App\Support\UserPresence;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -25,10 +30,6 @@ use Illuminate\Support\Facades\Redirect;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Tymon\JWTAuth\Facades\JWTAuth;
-use App\Models\Equipment;
-use App\Models\Product;
-use App\Support\CompanyInventorySpecs;
-use App\Support\UserPresence;
 
 class AuthController extends Controller
 {
@@ -140,7 +141,7 @@ class AuthController extends Controller
 
         if ($referralCode !== null && $referralCode !== '') {
             $referralValidation = $referralService->validateReferralCode($referralCode);
-            if (!$referralValidation['valid']) {
+            if (! $referralValidation['valid']) {
                 return response()->json([
                     'status' => 'error',
                     'message' => 'Validation failed',
@@ -162,7 +163,7 @@ class AuthController extends Controller
                 ->whereNull('blocked_by_admin_at')
                 ->first();
 
-            if (!$referrerCompany) {
+            if (! $referrerCompany) {
                 return response()->json([
                     'status' => 'error',
                     'message' => 'Validation failed',
@@ -488,7 +489,7 @@ class AuthController extends Controller
             $productId = (int) ($selection['product_id'] ?? 0);
             $product = $products->get($productId);
 
-            if (!$product) {
+            if (! $product) {
                 throw new \RuntimeException('Selected catalogue product no longer exists.');
             }
 
@@ -995,7 +996,7 @@ class AuthController extends Controller
                 'timestamp' => now()->toIso8601String(),
                 'source' => 'verifyAccount_from_bakcend',
             ]);
-            SyncUserToHubSpot::dispatch($user->id, $correlationId);
+            $this->queueHubSpotContactSync($user, $correlationId);
 
             Log::info('User account verified successfully.', [
                 'correlation_id' => $correlationId,
@@ -1063,11 +1064,39 @@ class AuthController extends Controller
             'timestamp' => now()->toIso8601String(),
             'source' => 'verifyAccount',
         ]);
-        SyncUserToHubSpot::dispatch($user->id, $correlationId);
+        $this->queueHubSpotContactSync($user, $correlationId);
 
         return response()->json([
             'success' => true,
             'message' => 'Your email has been successfully verified. You can now login.',
         ], 200);
+    }
+
+    /**
+     * Queue HubSpot sync after verification. Failures stay off the HTTP response
+     * so a HubSpot outage cannot undo a successful email verification.
+     */
+    private function queueHubSpotContactSync(User $user, string $correlationId): void
+    {
+        $context = [
+            'correlation_id' => $correlationId,
+            'user_id' => $user->id,
+            'company_id' => $user->company_id,
+            'email' => $user->preferred_email ?? $user->email,
+            'account_type' => $user->account_type,
+            'queue_connection' => config('queue.default'),
+            'timestamp' => now()->toIso8601String(),
+        ];
+
+        Log::info('HubSpot contact creation requested.', $context);
+
+        try {
+            SyncUserToHubSpot::dispatch($user->id, $correlationId);
+        } catch (\Throwable $e) {
+            Log::error('HubSpot synchronization requires retry.', array_merge($context, [
+                'error' => HubSpotService::sanitize($e->getMessage()),
+                'exception_class' => $e::class,
+            ]));
+        }
     }
 }

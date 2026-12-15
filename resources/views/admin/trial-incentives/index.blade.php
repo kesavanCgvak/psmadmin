@@ -67,14 +67,8 @@
         </div>
     </div>
 
-    <div class="card card-primary card-outline mb-3">
-        <div class="card-header">
-            <h3 class="card-title">
-                <i class="fas fa-filter"></i> Filters
-            </h3>
-        </div>
-        <div class="card-body">
-            <form method="GET" action="{{ route('admin.trial-incentives.index') }}">
+    <x-admin.collapsible-filters class="mb-3">
+            <form method="GET" action="{{ route('admin.trial-incentives.index') }}" class="mb-0 p-3 border rounded bg-light">
                 <div class="row">
                     <div class="col-md-4">
                         <div class="form-group">
@@ -121,8 +115,7 @@
                     </a>
                 @endif
             </form>
-        </div>
-    </div>
+    </x-admin.collapsible-filters>
 
     <div class="card card-success card-outline mb-4">
         <div class="card-header">

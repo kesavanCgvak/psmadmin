@@ -1,41 +1,41 @@
-<script src="https://cdn.datatables.net/1.11.5/js/jquery.dataTables.min.js"></script>
-<script src="https://cdn.datatables.net/1.11.5/js/dataTables.bootstrap4.min.js"></script>
-<script src="https://cdn.datatables.net/responsive/2.3.0/js/dataTables.responsive.min.js"></script>
-<script src="https://cdn.datatables.net/responsive/2.3.0/js/responsive.bootstrap4.min.js"></script>
 @include('partials.admin-all-batches-js')
 <script>
-// Responsive DataTable initialization function
-function initResponsiveDataTable(tableId, options = {}) {
-    const defaultOptions = {
-        "responsive": true,
-        "lengthChange": true,
-        "autoWidth": false,
-        "scrollX": false,
-        "pageLength": 25,
-        "lengthMenu": [[10, 25, 50, 100, -1], [10, 25, 50, 100, "All"]],
-        "order": [[ 0, "desc" ]],
-        "language": {
-            "search": "Search:",
-            "lengthMenu": "Show _MENU_",
-            "info": "Showing _START_ to _END_ of _TOTAL_ entries",
-            "infoEmpty": "No entries available",
-            "infoFiltered": "(filtered from _MAX_ total)",
-            "zeroRecords": "No matching entries found",
-            "paginate": {
-                "first": "First",
-                "last": "Last",
-                "next": "Next",
-                "previous": "Prev"
+function initResponsiveDataTable(tableId, options) {
+    options = options || {};
+    var skipLargeAllMode = !!options.skipLargeAllMode;
+    if (options.skipLargeAllMode) {
+        delete options.skipLargeAllMode;
+    }
+
+    var defaultOptions = {
+        responsive: true,
+        lengthChange: true,
+        autoWidth: false,
+        scrollX: false,
+        pageLength: 25,
+        lengthMenu: [[10, 25, 50, 100, -1], [10, 25, 50, 100, "All"]],
+        order: [[0, "desc"]],
+        language: {
+            search: "Search:",
+            lengthMenu: "Show _MENU_",
+            info: "Showing _START_ to _END_ of _TOTAL_ entries",
+            infoEmpty: "No entries available",
+            infoFiltered: "(filtered from _MAX_ total)",
+            zeroRecords: "No matching entries found",
+            paginate: {
+                first: "First",
+                last: "Last",
+                next: "Next",
+                previous: "Prev"
             }
         },
-        "pagingType": "simple_numbers",
-        "stateSave": true,
-        "stateSaveCallback": function (settings, data) {
-            // Store the state in localStorage with a specific key
-            localStorage.setItem('DataTables_' + settings.nTable.id, JSON.stringify(data));
+        pagingType: "simple_numbers",
+        stateSave: true,
+        stateSaveCallback: function (settings, data) {
+            localStorage.setItem('DataTables_psm2_' + settings.nTable.id, JSON.stringify(data));
         },
-        "stateLoadCallback": function (settings) {
-            var raw = localStorage.getItem('DataTables_' + settings.nTable.id);
+        stateLoadCallback: function (settings) {
+            var raw = localStorage.getItem('DataTables_psm2_' + settings.nTable.id);
             if (!raw) {
                 return null;
             }
@@ -46,43 +46,46 @@ function initResponsiveDataTable(tableId, options = {}) {
             }
             return state;
         },
-        "drawCallback": function() {
-            // Ensure buttons are properly aligned
-            $('.btn-group').each(function() {
-                $(this).css('display', 'flex');
-            });
+        drawCallback: function () {
+            if (window.jQuery && jQuery.fn.tooltip) {
+                jQuery('#' + tableId + ' [title]').tooltip({ container: 'body', trigger: 'hover' });
+            }
         }
     };
 
-    var skipLargeAllMode = !!(options && options.skipLargeAllMode);
-    if (options && options.skipLargeAllMode) {
-        delete options.skipLargeAllMode;
+    var tableEl = document.getElementById(tableId);
+    var firstHeader = tableEl ? tableEl.querySelector('thead th') : null;
+    if (!options.order && firstHeader && firstHeader.querySelector('input[type="checkbox"]')) {
+        defaultOptions.order = [[1, "desc"]];
+    }
+    if (!options.columnDefs) {
+        defaultOptions.columnDefs = [
+            { responsivePriority: 1, targets: -1 },
+            { responsivePriority: 2, targets: 1 }
+        ];
     }
 
-    // Merge user options with defaults
-    const mergedOptions = $.extend(true, {}, defaultOptions, options);
-
-    // Initialize DataTable
-    const table = $('#' + tableId).DataTable(mergedOptions);
+    var mergedOptions = $.extend(true, {}, defaultOptions, options);
+    var table = $('#' + tableId).DataTable(mergedOptions);
 
     if (!skipLargeAllMode && typeof attachAdminAllBatches === 'function') {
         attachAdminAllBatches(table);
     }
 
-    // Add responsive behavior for window resize
-    $(window).on('resize', function() {
-        table.columns.adjust().responsive.recalc();
+    var resizeTimer;
+    $(window).on('resize.psm-' + tableId, function () {
+        window.clearTimeout(resizeTimer);
+        resizeTimer = window.setTimeout(function () {
+            table.columns.adjust().responsive.recalc();
+        }, 150);
     });
 
-    // Add tooltip for truncated text
-    $('#' + tableId + ' tbody').on('mouseenter', 'td', function() {
-        var $cell = $(this);
-        if (this.offsetWidth < this.scrollWidth && !$cell.attr('title')) {
-            $cell.attr('title', $cell.text());
+    $('#' + tableId + ' tbody').on('mouseenter', 'td', function () {
+        if (this.offsetWidth < this.scrollWidth && !this.getAttribute('title')) {
+            this.setAttribute('title', $(this).text());
         }
     });
 
     return table;
 }
 </script>
-

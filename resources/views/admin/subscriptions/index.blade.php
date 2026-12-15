@@ -99,19 +99,8 @@
     </div>
 
     <!-- Filters Section -->
-    <div class="card card-primary card-outline collapsed-card mb-3">
-        <div class="card-header">
-            <h3 class="card-title">
-                <i class="fas fa-filter"></i> Filters
-            </h3>
-            <div class="card-tools">
-                <button type="button" class="btn btn-tool" data-card-widget="collapse">
-                    <i class="fas fa-plus"></i>
-                </button>
-            </div>
-        </div>
-        <div class="card-body" style="display: none;">
-            <form method="GET" action="{{ route('admin.subscriptions.index') }}" id="filterForm">
+    <x-admin.collapsible-filters class="mb-3">
+            <form method="GET" action="{{ route('admin.subscriptions.index') }}" id="filterForm" class="mb-0 p-3 border rounded bg-light">
                 <div class="row">
                     <div class="col-md-3">
                         <div class="form-group">
@@ -179,8 +168,7 @@
                     </div>
                 </div>
             </form>
-        </div>
-    </div>
+    </x-admin.collapsible-filters>
 
     <!-- Subscriptions Table -->
     <div class="card">
@@ -305,78 +293,7 @@
     </div>
 @stop
 
-@section('css')
-    <link rel="stylesheet" href="https://cdn.datatables.net/1.11.5/css/dataTables.bootstrap4.min.css">
-    <style>
-        .small-box {
-            border-radius: 0.25rem;
-            box-shadow: 0 0 1px rgba(0,0,0,.125), 0 1px 3px rgba(0,0,0,.2);
-            display: block;
-            margin-bottom: 20px;
-            position: relative;
-        }
-
-        .small-box > .inner {
-            padding: 10px;
-        }
-
-        .small-box > .small-box-footer {
-            background-color: rgba(0,0,0,.1);
-            color: rgba(255,255,255,.8);
-            display: block;
-            padding: 3px 0;
-            position: relative;
-            text-align: center;
-            text-decoration: none;
-            z-index: 10;
-        }
-
-        .table-responsive {
-            overflow-x: auto;
-        }
-
-        #subscriptions-table thead th {
-            background-color: #f8f9fa;
-            border-bottom: 2px solid #dee2e6;
-            font-weight: 600;
-            padding: 12px 8px;
-            white-space: nowrap;
-        }
-
-        #subscriptions-table tbody td {
-            padding: 12px 8px;
-            vertical-align: middle;
-        }
-
-        #subscriptions-table tbody tr:hover {
-            background-color: #f8f9fa;
-        }
-
-        .badge {
-            font-size: 0.75rem;
-            padding: 0.35em 0.65em;
-        }
-
-        @media (max-width: 768px) {
-            .small-box .inner h3 {
-                font-size: 1.5rem;
-            }
-
-            #subscriptions-table {
-                font-size: 0.875rem;
-            }
-
-            #subscriptions-table thead th,
-            #subscriptions-table tbody td {
-                padding: 8px 4px;
-            }
-        }
-    </style>
-@stop
-
 @section('js')
-    <script src="https://cdn.datatables.net/1.11.5/js/jquery.dataTables.min.js"></script>
-    <script src="https://cdn.datatables.net/1.11.5/js/dataTables.bootstrap4.min.js"></script>
     <script>
         $(document).ready(function() {
             $('#subscriptions-table').DataTable({

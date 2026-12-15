@@ -118,7 +118,7 @@ return [
     */
 
     'preloader' => [
-        'enabled' => true,
+        'enabled' => false,
         'mode' => 'fullscreen',
         'img' => [
             'path' => 'vendor/adminlte/dist/img/AdminLTELogo.png',
@@ -162,10 +162,10 @@ return [
 
     'layout_topnav' => null,
     'layout_boxed' => null,
-    'layout_fixed_sidebar' => null,
-    'layout_fixed_navbar' => null,
+    'layout_fixed_sidebar' => true,
+    'layout_fixed_navbar' => true,
     'layout_fixed_footer' => null,
-    'layout_dark_mode' => null,
+    'layout_dark_mode' => true,
 
     /*
     |--------------------------------------------------------------------------
@@ -206,9 +206,9 @@ return [
     'classes_content' => '',
     'classes_sidebar' => 'sidebar-dark-primary elevation-4',
     'classes_sidebar_nav' => '',
-    'classes_topnav' => 'navbar-white navbar-light',
+    'classes_topnav' => 'psm-topnav',
     'classes_topnav_nav' => 'navbar-expand',
-    'classes_topnav_container' => 'container',
+    'classes_topnav_container' => 'container-fluid',
 
     /*
     |--------------------------------------------------------------------------
@@ -225,7 +225,7 @@ return [
     'sidebar_mini' => 'lg',
     'sidebar_collapse' => false,
     'sidebar_collapse_auto_size' => false,
-    'sidebar_collapse_remember' => false,
+    'sidebar_collapse_remember' => true,
     'sidebar_collapse_remember_no_transition' => true,
     'sidebar_scrollbar_theme' => 'os-theme-light',
     'sidebar_scrollbar_auto_hide' => 'l',
@@ -307,257 +307,208 @@ return [
     */
 
     'menu' => [
-        // Navbar items:
+        [
+            'text' => 'Search',
+            'icon' => 'fas fa-search',
+            'url' => '#',
+            'topnav_right' => true,
+            'classes' => 'psm-open-menu-search',
+        ],
+        [
+            'type' => 'darkmode-widget',
+            'topnav_right' => true,
+            'icon_enabled' => 'fas fa-sun',
+            'icon_disabled' => 'fas fa-moon',
+        ],
         [
             'type' => 'fullscreen-widget',
             'topnav_right' => true,
         ],
-        // [
-        //     'type' => 'navbar-notification',
-        //     'id' => 'my-notification',
-        //     'icon' => 'fas fa-bell',
-        //     'icon_color' => 'warning',
-        //     'label' => 0,
-        //     'label_color' => 'danger',
-        //     'url' => '#',
-        //     'topnav_right' => true,
-        // ],
 
-        // Sidebar items:
         [
             'type' => 'sidebar-menu-search',
-            'text' => 'search',
+            'text' => 'Search navigation',
+            'id' => 'psm-sidebar-search',
         ],
-        ['header' => 'MAIN NAVIGATION'],
         [
             'text' => 'Dashboard',
             'route' => 'dashboard',
             'icon' => 'fas fa-fw fa-tachometer-alt',
-            'icon_color' => 'primary',
-        ],
-        ['header' => 'GEOGRAPHY MANAGEMENT'],
-        [
-            'text' => 'Regions',
-            'route' => 'regions.index',
-            'icon' => 'fas fa-fw fa-globe-americas',
-            'icon_color' => 'primary',
         ],
         [
-            'text' => 'Countries',
-            'route' => 'countries.index',
-            'icon' => 'fas fa-fw fa-flag',
-            'icon_color' => 'success',
-        ],
-        [
-            'text' => 'States / Provinces',
-            'route' => 'states.index',
-            'icon' => 'fas fa-fw fa-map-marked-alt',
-            'icon_color' => 'info',
-        ],
-        [
-            'text' => 'Cities',
-            'route' => 'cities.index',
-            'icon' => 'fas fa-fw fa-city',
-            'icon_color' => 'warning',
-        ],
-        ['header' => 'PRODUCT CATALOG MANAGEMENT'],
-        [
-            'text' => 'Categories',
-            'route' => 'admin.categories.index',
-            'icon' => 'fas fa-fw fa-th-large',
-            'icon_color' => 'primary',
-        ],
-        [
-            'text' => 'Sub-Categories',
-            'route' => 'admin.subcategories.index',
-            'icon' => 'fas fa-fw fa-th',
-            'icon_color' => 'info',
-        ],
-        [
-            'text' => 'Brands',
-            'route' => 'admin.brands.index',
-            'icon' => 'fas fa-fw fa-copyright',
-            'icon_color' => 'success',
-        ],
-        [
-            'text' => 'Equipments',
-            'route' => 'admin.products.index',
-            'icon' => 'fas fa-fw fa-cubes',
-            'icon_color' => 'warning',
-        ],
-        [
-            'text' => 'PSM Product Submissions',
-            'route' => 'admin.psm-product-submissions.index',
-            'icon' => 'fas fa-fw fa-clipboard-check',
-            'icon_color' => 'info',
-        ],
-        ['header' => 'INVENTORY MANAGEMENT'],
-        [
-            'text' => 'AI Specification Reviews',
-            'route' => 'admin.ai-specifications.index',
-            'icon' => 'fas fa-fw fa-robot',
-            'icon_color' => 'info',
-        ],
-        [
-            'text' => 'Products Missing Specifications',
-            'route' => 'admin.products-missing-specifications.index',
-            'icon' => 'fas fa-fw fa-ruler-combined',
-            'icon_color' => 'warning',
-        ],
-        [
-            'text' => 'Rejected AI Products',
-            'route' => 'admin.ai-rejections.index',
-            'icon' => 'fas fa-fw fa-ban',
-            'icon_color' => 'danger',
-        ],
-        [
-            'text' => 'AI Specification Audit Logs',
-            'route' => 'admin.ai-specifications.audit-logs',
-            'icon' => 'fas fa-fw fa-history',
-            'icon_color' => 'secondary',
-        ],
-        ['header' => 'COMPANY MANAGEMENT'],
-        [
-            'text' => 'Companies',
-            'route' => 'admin.companies.index',
-            'icon' => 'fas fa-fw fa-building',
-            'icon_color' => 'primary',
-        ],
-        [
-            'text' => 'Logo Management',
-            'route' => 'admin.logo-management.index',
-            'icon' => 'fas fa-fw fa-image',
-            'icon_color' => 'info',
-        ],
-        [
-            'text' => 'Currencies',
-            'route' => 'admin.currencies.index',
-            'icon' => 'fas fa-fw fa-dollar-sign',
-            'icon_color' => 'success',
-        ],
-        [
-            'text' => 'Date Formats',
-            'route' => 'admin.date-formats.index',
-            'icon' => 'fas fa-fw fa-calendar-alt',
-            'icon_color' => 'info',
-        ],
-        [
-            'text' => 'Pricing Schemes',
-            'route' => 'admin.pricing-schemes.index',
-            'icon' => 'fas fa-fw fa-tags',
-            'icon_color' => 'warning',
-        ],
-        [
-            'text' => 'Rental Software',
-            'route' => 'admin.rental-software.index',
-            'icon' => 'fas fa-fw fa-laptop-code',
-            'icon_color' => 'info',
-        ],
-        [
-            'text' => 'Rental Software Company Logos',
-            'route' => 'admin.rental-software-company-logos.index',
-            'icon' => 'fas fa-fw fa-images',
-            'icon_color' => 'primary',
-        ],
-        [
-            'text' => 'Companies Inventory',
-            'route' => 'admin.equipment.index',
-            'icon' => 'fas fa-fw fa-boxes',
-            'icon_color' => 'warning',
-        ],
-        ['header' => 'USER MANAGEMENT'],
-        [
-            'text' => 'All Users',
-            'route' => 'admin.users.index',
-            'icon' => 'fas fa-fw fa-users',
-            'icon_color' => 'primary',
-        ],
-        [
-            'text' => 'Super Admin Users',
-            'route' => 'admin.admin-users.index',
-            'icon' => 'fas fa-fw fa-user-shield',
-            'icon_color' => 'danger',
-        ],
-        ['header' => 'JOB MANAGEMENT'],
-        [
-            'text' => 'Rental Jobs',
-            'route' => 'admin.rental-jobs.index',
+            'text' => 'Marketplace',
             'icon' => 'fas fa-fw fa-briefcase',
-            'icon_color' => 'primary',
-        ],
-        [
-            'text' => 'Supply Jobs',
-            'route' => 'admin.supply-jobs.index',
-            'icon' => 'fas fa-fw fa-truck',
-            'icon_color' => 'success',
-        ],
-        [
-            'text' => 'Job Ratings',
-            'route' => 'admin.job-ratings.index',
-            'icon' => 'fas fa-fw fa-star',
-            'icon_color' => 'warning',
-        ],
-        ['header' => 'SUPPORT MANAGEMENT'],
-        [
-            'text' => 'Issue Types',
-            'route' => 'admin.issue-types.index',
-            'icon' => 'fas fa-fw fa-question-circle',
-            'icon_color' => 'info',
-        ],
-        [
-            'text' => 'Contact Sales',
-            'route' => 'admin.contact-sales.index',
-            'icon' => 'fas fa-fw fa-handshake',
-            'icon_color' => 'success',
-        ],
-        ['header' => 'SYSTEM SETTINGS'],
-        [
-            'text' => 'Payment Settings',
-            'route' => 'admin.payment-settings.index',
-            'icon' => 'fas fa-fw fa-credit-card',
-            'icon_color' => 'success',
-        ],
-        [
-            'text' => 'CMS Pages',
-            'route' => 'admin.cms-pages.index',
-            'icon' => 'fas fa-fw fa-file-alt',
-            'icon_color' => 'primary',
-        ],
-        [
-            'text' => 'Terms and Conditions',
-            'route' => 'admin.terms-and-conditions.index',
-            'icon' => 'fas fa-fw fa-file-contract',
-            'icon_color' => 'info',
-        ],
-        [
-            'text' => 'Email Templates',
-            'route' => 'admin.email-templates.index',
-            'icon' => 'fas fa-fw fa-envelope',
-            'icon_color' => 'primary',
-        ],
-        [
-            'text' => 'Email Logs',
-            'route' => 'admin.email-logs.index',
-            'icon' => 'fas fa-fw fa-inbox',
-            'icon_color' => 'info',
-        ],
-        [
-            'text' => 'Communication',
-            'icon' => 'fas fa-fw fa-comments',
-            'icon_color' => 'info',
             'submenu' => [
+                [
+                    'text' => 'Rental Jobs',
+                    'route' => 'admin.rental-jobs.index',
+                    'icon' => 'fas fa-fw fa-briefcase',
+                ],
+                [
+                    'text' => 'Supply Jobs',
+                    'route' => 'admin.supply-jobs.index',
+                    'icon' => 'fas fa-fw fa-truck',
+                ],
+                [
+                    'text' => 'Job Ratings',
+                    'route' => 'admin.job-ratings.index',
+                    'icon' => 'fas fa-fw fa-star',
+                ],
+            ],
+        ],
+        [
+            'text' => 'Companies and users',
+            'icon' => 'fas fa-fw fa-building',
+            'submenu' => [
+                [
+                    'text' => 'Companies',
+                    'route' => 'admin.companies.index',
+                    'icon' => 'fas fa-fw fa-building',
+                ],
+                [
+                    'text' => 'Companies Inventory',
+                    'route' => 'admin.equipment.index',
+                    'icon' => 'fas fa-fw fa-boxes',
+                ],
+                [
+                    'text' => 'Logo Management',
+                    'route' => 'admin.logo-management.index',
+                    'icon' => 'fas fa-fw fa-image',
+                ],
+                [
+                    'text' => 'All Users',
+                    'route' => 'admin.users.index',
+                    'icon' => 'fas fa-fw fa-users',
+                ],
+                [
+                    'text' => 'Super Admin Users',
+                    'route' => 'admin.admin-users.index',
+                    'icon' => 'fas fa-fw fa-user-shield',
+                ],
+                [
+                    'text' => 'User Restrictions',
+                    'route' => 'admin.user-restrictions.index',
+                    'icon' => 'fas fa-fw fa-users-cog',
+                ],
+            ],
+        ],
+        [
+            'text' => 'Catalog',
+            'icon' => 'fas fa-fw fa-cubes',
+            'submenu' => [
+                [
+                    'text' => 'Categories',
+                    'route' => 'admin.categories.index',
+                    'icon' => 'fas fa-fw fa-th-large',
+                ],
+                [
+                    'text' => 'Sub-Categories',
+                    'route' => 'admin.subcategories.index',
+                    'icon' => 'fas fa-fw fa-th',
+                ],
+                [
+                    'text' => 'Brands',
+                    'route' => 'admin.brands.index',
+                    'icon' => 'fas fa-fw fa-copyright',
+                ],
+                [
+                    'text' => 'Equipments',
+                    'route' => 'admin.products.index',
+                    'icon' => 'fas fa-fw fa-cubes',
+                ],
+                [
+                    'text' => 'PSM Product Submissions',
+                    'route' => 'admin.psm-product-submissions.index',
+                    'icon' => 'fas fa-fw fa-clipboard-check',
+                ],
+                [
+                    'text' => 'AI Specification Reviews',
+                    'route' => 'admin.ai-specifications.index',
+                    'icon' => 'fas fa-fw fa-robot',
+                ],
+                [
+                    'text' => 'Products Missing Specifications',
+                    'route' => 'admin.products-missing-specifications.index',
+                    'icon' => 'fas fa-fw fa-ruler-combined',
+                ],
+                [
+                    'text' => 'Rejected AI Products',
+                    'route' => 'admin.ai-rejections.index',
+                    'icon' => 'fas fa-fw fa-ban',
+                ],
+                [
+                    'text' => 'AI Specification Audit Logs',
+                    'route' => 'admin.ai-specifications.audit-logs',
+                    'icon' => 'fas fa-fw fa-history',
+                ],
+            ],
+        ],
+        [
+            'text' => 'Billing',
+            'icon' => 'fas fa-fw fa-receipt',
+            'submenu' => [
+                [
+                    'text' => 'All Subscriptions',
+                    'route' => 'admin.subscriptions.index',
+                    'icon' => 'fas fa-fw fa-list',
+                ],
+                [
+                    'text' => 'Trial Incentives',
+                    'route' => 'admin.trial-incentives.index',
+                    'icon' => 'fas fa-fw fa-gift',
+                ],
+                [
+                    'text' => 'Payment Settings',
+                    'route' => 'admin.payment-settings.index',
+                    'icon' => 'fas fa-fw fa-credit-card',
+                ],
+                [
+                    'text' => 'Pricing Schemes',
+                    'route' => 'admin.pricing-schemes.index',
+                    'icon' => 'fas fa-fw fa-tags',
+                ],
+                [
+                    'text' => 'Currencies',
+                    'route' => 'admin.currencies.index',
+                    'icon' => 'fas fa-fw fa-dollar-sign',
+                ],
+            ],
+        ],
+        [
+            'text' => 'Integrations',
+            'icon' => 'fas fa-fw fa-laptop-code',
+            'submenu' => [
+                [
+                    'text' => 'Rental Software',
+                    'route' => 'admin.rental-software.index',
+                    'icon' => 'fas fa-fw fa-laptop-code',
+                ],
+                [
+                    'text' => 'Rental Software Company Logos',
+                    'route' => 'admin.rental-software-company-logos.index',
+                    'icon' => 'fas fa-fw fa-images',
+                ],
+            ],
+        ],
+        [
+            'text' => 'Communications',
+            'icon' => 'fas fa-fw fa-comments',
+            'submenu' => [
+                [
+                    'text' => 'Email Templates',
+                    'route' => 'admin.email-templates.index',
+                    'icon' => 'fas fa-fw fa-envelope',
+                ],
+                [
+                    'text' => 'Email Logs',
+                    'route' => 'admin.email-logs.index',
+                    'icon' => 'fas fa-fw fa-inbox',
+                ],
                 [
                     'text' => 'SMS Logs',
                     'route' => 'admin.sms-logs.index',
                     'icon' => 'fas fa-fw fa-sms',
                 ],
-            ],
-        ],
-        [
-            'text' => 'AI Chatbot',
-            'icon' => 'fas fa-fw fa-robot',
-            'icon_color' => 'primary',
-            'submenu' => [
                 [
                     'text' => 'Chat',
                     'route' => 'admin.chatbot.index',
@@ -573,31 +524,47 @@ return [
                     'route' => 'admin.chatbot.conversations.index',
                     'icon' => 'fas fa-fw fa-history',
                 ],
+                [
+                    'text' => 'Contact Sales',
+                    'route' => 'admin.contact-sales.index',
+                    'icon' => 'fas fa-fw fa-handshake',
+                ],
+                [
+                    'text' => 'Issue Types',
+                    'route' => 'admin.issue-types.index',
+                    'icon' => 'fas fa-fw fa-question-circle',
+                ],
             ],
         ],
         [
-            'text' => 'User Login Activity',
-            'route' => 'admin.user-auth-events.index',
-            'icon' => 'fas fa-fw fa-user-clock',
-            'icon_color' => 'secondary',
-        ],
-        [
-            'text' => 'Activity Logs',
-            'route' => 'admin.activity-logs.index',
-            'icon' => 'fas fa-fw fa-clipboard-list',
-            'icon_color' => 'secondary',
-        ],
-        [
-            'text' => 'User Restrictions',
-            'route' => 'admin.user-restrictions.index',
-            'icon' => 'fas fa-fw fa-users-cog',
-            'icon_color' => 'warning',
-        ],
-        [
-            'text' => 'Measurement Units',
-            'icon' => 'fas fa-fw fa-ruler-combined',
-            'icon_color' => 'info',
+            'text' => 'Reference data',
+            'icon' => 'fas fa-fw fa-globe-americas',
             'submenu' => [
+                [
+                    'text' => 'Regions',
+                    'route' => 'regions.index',
+                    'icon' => 'fas fa-fw fa-globe-americas',
+                ],
+                [
+                    'text' => 'Countries',
+                    'route' => 'countries.index',
+                    'icon' => 'fas fa-fw fa-flag',
+                ],
+                [
+                    'text' => 'States / Provinces',
+                    'route' => 'states.index',
+                    'icon' => 'fas fa-fw fa-map-marked-alt',
+                ],
+                [
+                    'text' => 'Cities',
+                    'route' => 'cities.index',
+                    'icon' => 'fas fa-fw fa-city',
+                ],
+                [
+                    'text' => 'Date Formats',
+                    'route' => 'admin.date-formats.index',
+                    'icon' => 'fas fa-fw fa-calendar-alt',
+                ],
                 [
                     'text' => 'Linear Units',
                     'route' => 'admin.linear-units.index',
@@ -611,28 +578,41 @@ return [
             ],
         ],
         [
-            'text' => 'Subscriptions',
-            'icon' => 'fas fa-fw fa-receipt',
-            'icon_color' => 'primary',
+            'text' => 'Content',
+            'icon' => 'fas fa-fw fa-file-alt',
             'submenu' => [
                 [
-                    'text' => 'All Subscriptions',
-                    'route' => 'admin.subscriptions.index',
-                    'icon' => 'fas fa-fw fa-list',
+                    'text' => 'CMS Pages',
+                    'route' => 'admin.cms-pages.index',
+                    'icon' => 'fas fa-fw fa-file-alt',
                 ],
                 [
-                    'text' => 'Trial Incentives',
-                    'route' => 'admin.trial-incentives.index',
-                    'icon' => 'fas fa-fw fa-gift',
+                    'text' => 'Terms and Conditions',
+                    'route' => 'admin.terms-and-conditions.index',
+                    'icon' => 'fas fa-fw fa-file-contract',
                 ],
             ],
         ],
-        ['header' => 'ACCOUNT SETTINGS'],
+        [
+            'text' => 'Audit',
+            'icon' => 'fas fa-fw fa-clipboard-list',
+            'submenu' => [
+                [
+                    'text' => 'Activity Logs',
+                    'route' => 'admin.activity-logs.index',
+                    'icon' => 'fas fa-fw fa-clipboard-list',
+                ],
+                [
+                    'text' => 'User Login Activity',
+                    'route' => 'admin.user-auth-events.index',
+                    'icon' => 'fas fa-fw fa-user-clock',
+                ],
+            ],
+        ],
         [
             'text' => 'My Profile',
             'route' => 'profile.edit',
             'icon' => 'fas fa-fw fa-user',
-            'icon_color' => 'primary',
         ],
     ],
 
@@ -677,27 +657,32 @@ return [
                 [
                     'type' => 'js',
                     'asset' => false,
-                    'location' => '//cdn.datatables.net/1.10.19/js/jquery.dataTables.min.js',
+                    'location' => '//cdn.datatables.net/1.11.5/js/jquery.dataTables.min.js',
                 ],
                 [
                     'type' => 'js',
                     'asset' => false,
-                    'location' => '//cdn.datatables.net/1.10.19/js/dataTables.bootstrap4.min.js',
+                    'location' => '//cdn.datatables.net/1.11.5/js/dataTables.bootstrap4.min.js',
+                ],
+                [
+                    'type' => 'js',
+                    'asset' => false,
+                    'location' => '//cdn.datatables.net/responsive/2.3.0/js/dataTables.responsive.min.js',
+                ],
+                [
+                    'type' => 'js',
+                    'asset' => false,
+                    'location' => '//cdn.datatables.net/responsive/2.3.0/js/responsive.bootstrap4.min.js',
                 ],
                 [
                     'type' => 'css',
                     'asset' => false,
-                    'location' => '//cdn.datatables.net/1.10.19/css/dataTables.bootstrap4.min.css',
+                    'location' => '//cdn.datatables.net/1.11.5/css/dataTables.bootstrap4.min.css',
                 ],
                 [
                     'type' => 'css',
-                    'asset' => true,
-                    'location' => 'css/datatables-adminlte.css',
-                ],
-                [
-                    'type' => 'js',
-                    'asset' => true,
-                    'location' => 'js/datatables-adminlte.js',
+                    'asset' => false,
+                    'location' => '//cdn.datatables.net/responsive/2.3.0/css/responsive.bootstrap4.min.css',
                 ],
             ],
         ],
@@ -727,12 +712,27 @@ return [
             ],
         ],
         'Sweetalert2' => [
-            'active' => false,
+            'active' => true,
             'files' => [
                 [
                     'type' => 'js',
                     'asset' => false,
                     'location' => '//cdn.jsdelivr.net/npm/sweetalert2@8',
+                ],
+            ],
+        ],
+        'PsmAdmin' => [
+            'active' => true,
+            'files' => [
+                [
+                    'type' => 'css',
+                    'asset' => true,
+                    'location' => 'css/psm-admin.css',
+                ],
+                [
+                    'type' => 'js',
+                    'asset' => true,
+                    'location' => 'js/psm-admin.js',
                 ],
             ],
         ],

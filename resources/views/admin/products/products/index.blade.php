@@ -46,6 +46,7 @@
             </div>
         </div>
             <div class="products-list-sticky__panel">
+            <x-admin.collapsible-filters>
             <div id="productCatalogFilters" class="product-list-filters">
                 <div class="product-list-filters__grid">
                     <div class="product-list-filters__field">
@@ -71,6 +72,7 @@
                     <span>Show only unverified products</span>
                 </label>
             </div>
+            </x-admin.collapsible-filters>
             <div id="selectedProductsSummary" class="alert alert-info py-2" style="display: none;">
                 <strong id="selectedProductsSummaryText"></strong>
             </div>
@@ -329,8 +331,8 @@
         #productCatalogFilters.product-list-filters {
             margin-bottom: 0.75rem;
             padding: 0.85rem 1rem 0.7rem;
-            background: #f8f9fb;
-            border: 1px solid #e4e7eb;
+            background: var(--psm-surface-2);
+            border: 1px solid var(--psm-border);
             border-radius: 0.35rem;
         }
 
@@ -352,7 +354,7 @@
             font-weight: 600;
             letter-spacing: 0.02em;
             text-transform: uppercase;
-            color: #6c757d;
+            color: var(--psm-text-muted);
         }
 
         #productCatalogFilters .product-list-filters__actions .btn {
@@ -372,10 +374,10 @@
             gap: 0.45rem;
             margin: 0.75rem 0 0;
             padding-top: 0.65rem;
-            border-top: 1px solid #e4e7eb;
+            border-top: 1px solid var(--psm-border);
             width: 100%;
             font-weight: 400;
-            color: #495057;
+            color: var(--psm-text);
             cursor: pointer;
         }
 
@@ -390,16 +392,16 @@
 
         #productCatalogFilters .select2-container--default .select2-selection--single {
             height: calc(2.25rem + 2px);
-            border: 1px solid #ced4da;
+            border: 1px solid var(--psm-border);
             border-radius: 0.25rem;
-            background-color: #fff;
+            background-color: var(--psm-surface);
         }
 
         #productCatalogFilters .select2-container--default .select2-selection--single .select2-selection__rendered {
             line-height: calc(2.25rem + 2px);
             padding-left: 0.75rem;
             padding-right: 2.5rem;
-            color: #495057;
+            color: var(--psm-text);
         }
 
         #productCatalogFilters .select2-container--default .select2-selection--single .select2-selection__arrow {
@@ -459,7 +461,7 @@
             }
         }
 
-        @media (max-width: 575.98px) {
+        @media (max-width: 767.98px) {
             #productCatalogFilters.product-list-filters {
                 padding: 0.75rem;
             }
@@ -473,8 +475,8 @@
             position: sticky;
             top: 0;
             z-index: 30;
-            background: #fff;
-            box-shadow: 0 1px 0 rgba(0, 0, 0, 0.08);
+            background: var(--psm-surface);
+            box-shadow: 0 1px 0 var(--psm-border);
         }
 
         body.layout-navbar-fixed .products-list-sticky {
@@ -505,7 +507,7 @@
 
         .products-list-sticky__panel {
             padding: 0.75rem 1.25rem 0.75rem;
-            background: #fff;
+            background: var(--psm-surface);
         }
 
         .products-list-sticky #productCatalogFilters.product-list-filters {

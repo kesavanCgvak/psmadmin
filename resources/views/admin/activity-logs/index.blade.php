@@ -32,6 +32,7 @@
             </h3>
         </div>
         <div class="card-body">
+            <x-admin.collapsible-filters>
             <form method="GET" action="{{ route('admin.activity-logs.index') }}" class="mb-3 p-3 border rounded bg-light">
                 <div class="row">
                     <div class="col-md-6 col-lg-3">
@@ -108,6 +109,7 @@
                     </div>
                 </div>
             </form>
+            </x-admin.collapsible-filters>
 
             <div class="table-responsive">
                 <table id="activityLogsTable" class="table table-bordered table-striped table-hover">

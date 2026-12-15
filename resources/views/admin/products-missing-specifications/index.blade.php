@@ -117,15 +117,17 @@
                 <input type="hidden" name="confirm_enrich" id="confirmEnrich" value="0">
 
                 <div class="row mb-3 align-items-end">
-                    <div class="col-md-3">
+                    <div class="col-12 col-lg-3">
+                        <x-admin.collapsible-filters>
                         <label for="missingFieldFilter">Missing Field</label>
                         <select id="missingFieldFilter" class="form-control">
                             @foreach($missingFieldFilters as $value => $label)
                                 <option value="{{ $value }}">{{ $label }}</option>
                             @endforeach
                         </select>
+                        </x-admin.collapsible-filters>
                     </div>
-                    <div class="col-md-9 text-md-right">
+                    <div class="col-12 col-lg-9 text-md-right">
                         <button type="button" id="selectAllVisibleBtn" class="btn btn-outline-secondary btn-sm">
                             Select visible
                         </button>

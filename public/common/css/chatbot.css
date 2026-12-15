@@ -31,12 +31,13 @@
     max-height: 520px;
     overflow-y: auto;
     padding: 1rem;
-    background: linear-gradient(180deg, #f7f9fc 0%, #eef2f7 100%);
+    background: var(--psm-surface-2);
+    border: 1px solid var(--psm-border);
 }
 
 .chatbot-thread-readonly {
     max-height: none;
-    background: #f8f9fa;
+    background: var(--psm-surface-2);
 }
 
 .chatbot-bubble {
@@ -50,16 +51,16 @@
 
 .chatbot-bubble-user {
     align-self: flex-end;
-    background: #0d6efd;
+    background: var(--psm-primary);
     color: #fff;
 }
 
 .chatbot-bubble-assistant,
 .chatbot-bubble-system {
     align-self: flex-start;
-    background: #fff;
-    color: #212529;
-    border: 1px solid #e5e7eb;
+    background: var(--psm-surface);
+    color: var(--psm-text);
+    border: 1px solid var(--psm-border);
 }
 
 .chatbot-bubble-meta {
@@ -86,7 +87,7 @@
 
 .chatbot-error {
     margin-top: 0.75rem;
-    color: #b02a37;
+    color: var(--psm-danger);
     font-size: 0.9rem;
 }
 

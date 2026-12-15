@@ -57,20 +57,64 @@
             @endforeach
         </section>
 
+        <section class="psm-section" aria-label="Needs attention">
+            <div class="psm-section-head">
+                <h2>Needs attention</h2>
+            </div>
+            <div class="psm-work">
+                <article>
+                    <h3>Pending submissions</h3>
+                    <strong>{{ number_format($dashboard['equipment']['pending_submissions']) }}</strong>
+                    <p>Products waiting for a catalog decision.</p>
+                    <a href="{{ $dashboard['equipment']['submissions_url'] }}">Review submissions</a>
+                </article>
+                <article>
+                    <h3>Unmatched requests</h3>
+                    <strong>{{ number_format($dashboard['marketplace']['without_supply']) }}</strong>
+                    <p>Rental requests in this period with no supply job.</p>
+                    <a href="{{ route('admin.rental-jobs.index') }}">View rental requests</a>
+                </article>
+                <article>
+                    <h3>Expiring subscriptions</h3>
+                    <strong>{{ number_format(count($dashboard['subscriptions']['expiring'])) }}</strong>
+                    <p>Active and trial subscriptions ending in the next 30 days.</p>
+                    <a href="#psm-expiring">View expirations</a>
+                </article>
+                <article>
+                    <h3>Integration failures</h3>
+                    @php
+                        $integrationAlerts = array_values(array_filter($dashboard['integrations']['rows'], function ($row) {
+                            return ($row['sync_failures_7d'] ?? 0) > 0
+                                || ($row['stuck'] ?? 0) > 0
+                                || ($row['supply_failed'] ?? 0) > 0;
+                        }));
+                    @endphp
+                    @if ($integrationAlerts === [])
+                        @include('admin.partials.empty-state', ['message' => 'No failed or stuck syncs in the last 7 days.'])
+                    @else
+                        <ul class="psm-list">
+                            @foreach ($integrationAlerts as $row)
+                                <li>
+                                    <span>{{ $row['label'] }}</span>
+                                    @include('admin.partials.status-badge', [
+                                        'label' => number_format($row['stuck'] + $row['sync_failures_7d'] + $row['supply_failed']).' to review',
+                                        'tone' => 'warning',
+                                    ])
+                                </li>
+                            @endforeach
+                        </ul>
+                        <a href="#psm-integrations">View integration health</a>
+                    @endif
+                </article>
+            </div>
+        </section>
+
         <section class="psm-section">
             <div class="psm-section-head">
                 <h2>Subscription analytics</h2>
                 <a href="{{ route('admin.subscriptions.index') }}">View subscriptions</a>
             </div>
-            <div class="psm-stat-row">
-                <div><span>Active paid</span><strong>{{ number_format($dashboard['subscriptions']['counts']['active']) }}</strong></div>
-                <div><span>Trial</span><strong>{{ number_format($dashboard['subscriptions']['counts']['trialing']) }}</strong></div>
-                <div><span>Past due</span><strong>{{ number_format($dashboard['subscriptions']['counts']['past_due']) }}</strong></div>
-                <div><span>Unpaid</span><strong>{{ number_format($dashboard['subscriptions']['counts']['unpaid']) }}</strong></div>
-                <div><span>Canceled</span><strong>{{ number_format($dashboard['subscriptions']['counts']['canceled']) }}</strong></div>
-                <div><span>Provider / user</span><strong>{{ number_format($dashboard['subscriptions']['provider']) }} / {{ number_format($dashboard['subscriptions']['user']) }}</strong></div>
-            </div>
-            <p class="psm-note">Status counts are the current Stripe book and do not follow the date filter. Unpaid is a payment failure, not a cancellation. Provider and user counts include active and trial subscriptions only.</p>
+            <p class="psm-note">Status counts are the current Stripe book and do not follow the date filter. Unpaid is a payment failure, not a cancellation. Active and trial subscriptions: {{ number_format($dashboard['subscriptions']['provider']) }} providers and {{ number_format($dashboard['subscriptions']['user']) }} user companies.</p>
 
             <div class="psm-grid psm-grid-3">
                 <article class="psm-card">
@@ -109,7 +153,7 @@
                 @include('dashboard.chart', ['chartId' => 'chartSubscriptionTrend', 'chart' => $dashboard['charts']['subscription_trend'], 'empty' => 'No subscriptions were created in this period.', 'tall' => true])
             </article>
 
-            <article class="psm-card psm-card-gap">
+            <article class="psm-card psm-card-gap" id="psm-expiring">
                 <h3>Upcoming expirations</h3>
                 <p class="psm-note">Active and trial subscriptions with a period end or trial end in the next 30 days. This looks forward and ignores the date filter.</p>
                 @if($dashboard['subscriptions']['expiring'] === [])
@@ -131,12 +175,6 @@
             <div class="psm-section-head">
                 <h2>Marketplace performance</h2>
                 <a href="{{ route('admin.rental-jobs.index') }}">View rental requests</a>
-            </div>
-            <div class="psm-stat-row">
-                <div><span>Created in period</span><strong>{{ number_format($dashboard['marketplace']['created']) }}</strong></div>
-                @foreach($dashboard['marketplace']['counts'] as $status => $count)
-                    <div><span>{{ ucfirst(str_replace('_', ' ', $status)) }}</span><strong>{{ number_format($count) }}</strong></div>
-                @endforeach
             </div>
             <div class="psm-grid psm-grid-3">
                 <article class="psm-card">
@@ -180,7 +218,6 @@
             <div class="psm-stat-row">
                 <div><span>Catalogue products</span><strong>{{ number_format($dashboard['equipment']['catalogue_total']) }}</strong></div>
                 <div><span>Added in period</span><strong>{{ number_format($dashboard['equipment']['catalogue_added']) }}</strong></div>
-                <div><span>Active inventory rows</span><strong>{{ number_format($dashboard['equipment']['inventory_total']) }}</strong></div>
                 <div><span>Inventory added</span><strong>{{ number_format($dashboard['equipment']['inventory_added']) }}</strong></div>
                 <div><span>Pending submissions</span><strong><a href="{{ $dashboard['equipment']['submissions_url'] }}">{{ number_format($dashboard['equipment']['pending_submissions']) }}</a></strong></div>
                 <div><span>Unverified products</span><strong>{{ number_format($dashboard['equipment']['unverified_products']) }}</strong></div>
@@ -233,8 +270,6 @@
                 <a href="{{ $dashboard['audience']['auth_url'] }}">View login history</a>
             </div>
             <div class="psm-stat-row">
-                <div><span>Registered users</span><strong>{{ number_format($dashboard['audience']['users_total']) }}</strong></div>
-                <div><span>New users in period</span><strong>{{ number_format($dashboard['audience']['users_new']) }}</strong></div>
                 <div><span>Provider companies</span><strong>{{ number_format($dashboard['audience']['companies_provider']) }}</strong></div>
                 <div><span>User companies</span><strong>{{ number_format($dashboard['audience']['companies_user']) }}</strong></div>
                 <div><span>Blocked companies</span><strong>{{ number_format($dashboard['audience']['blocked_companies']) }}</strong></div>
@@ -242,7 +277,6 @@
                 <div><span>Signed in today</span><strong>{{ number_format($dashboard['audience']['signed_in_today']) }}</strong></div>
                 <div><span>Online now</span><strong>{{ number_format($dashboard['audience']['online_now']) }}</strong></div>
                 <div><span>Failed logins in period</span><strong>{{ number_format($dashboard['audience']['failed_logins']) }}</strong></div>
-                <div><span>Successful sign-ins in period</span><strong>{{ number_format($dashboard['audience']['signins_in_period']) }}</strong></div>
             </div>
             <p class="psm-note">
                 New users {{ $dashboard['audience']['users_trend']['text'] }}.
@@ -307,7 +341,7 @@
                     </ol>
                 @endif
             </article>
-            <article class="psm-card">
+            <article class="psm-card" id="psm-integrations">
                 <div class="psm-section-head">
                     <h2>Integration health</h2>
                     <a href="{{ $dashboard['integrations']['companies_url'] }}">View companies</a>
@@ -466,6 +500,12 @@
             var charts = @json($dashboard['charts']);
             var palette = ['#2563eb', '#0ea5e9', '#16a34a', '#f59e0b', '#ea580c', '#dc2626', '#64748b', '#7c3aed'];
 
+            function cssVar(name, fallback) {
+                var value = getComputedStyle(document.body).getPropertyValue(name);
+                value = value && value.trim();
+                return value || fallback;
+            }
+
             function colors(count) {
                 var list = [];
                 for (var i = 0; i < count; i++) {
@@ -475,12 +515,14 @@
             }
 
             function axes() {
+                var muted = cssVar('--psm-text-muted', '#64748b');
+                var grid = cssVar('--psm-border', '#e6edf7');
                 return {
-                    xAxes: [{ gridLines: { display: false }, ticks: { autoSkip: true, maxTicksLimit: 12, fontColor: '#64748b', fontSize: 11 } }],
+                    xAxes: [{ gridLines: { display: false }, ticks: { autoSkip: true, maxTicksLimit: 12, fontColor: muted, fontSize: 11 } }],
                     yAxes: [{
                         ticks: {
                             beginAtZero: true,
-                            fontColor: '#64748b',
+                            fontColor: muted,
                             fontSize: 11,
                             callback: function (value) {
                                 if (Math.floor(value) === value) {
@@ -488,7 +530,7 @@
                                 }
                             }
                         },
-                        gridLines: { color: '#e8eef6', zeroLineColor: '#e8eef6' }
+                        gridLines: { color: grid, zeroLineColor: grid }
                     }]
                 };
             }
@@ -503,7 +545,7 @@
                     maintainAspectRatio: false,
                     cutoutPercentage: 64,
                     animation: { duration: 0 },
-                    legend: { display: legend, position: 'bottom', labels: { boxWidth: 12, fontSize: 12, padding: 12, fontColor: '#334155' } },
+                    legend: { display: legend, position: 'bottom', labels: { boxWidth: 12, fontSize: 12, padding: 12, fontColor: cssVar('--psm-text', '#0f172a') } },
                     tooltips: { enabled: true, mode: 'index', intersect: false }
                 };
                 if (type !== 'doughnut') {
@@ -524,7 +566,7 @@
                     data: chart.data,
                     backgroundColor: colors(chart.data.length),
                     borderWidth: 2,
-                    borderColor: '#fff'
+                    borderColor: cssVar('--psm-surface', '#ffffff')
                 }], true);
             }
 
