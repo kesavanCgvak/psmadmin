@@ -4,7 +4,9 @@ namespace Tests\Feature;
 
 use App\Models\ScheduledTaskRun;
 use App\Models\SchedulerHeartbeat;
+use App\Services\Monitoring\QueueWorkerRunMetrics;
 use App\Services\Monitoring\SchedulerHealthService;
+use App\Support\ScheduledTaskExecutionReport;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Carbon;
@@ -21,6 +23,8 @@ class SchedulerMonitoringTest extends TestCase
     {
         parent::setUp();
         $this->migrateMonitoringTables();
+        ScheduledTaskRun::query()->delete();
+        SchedulerHeartbeat::query()->delete();
     }
 
     protected function tearDown(): void
@@ -180,6 +184,91 @@ class SchedulerMonitoringTest extends TestCase
         $this->assertFalse($overdue->contains($sms['command']));
     }
 
+    public function test_nonzero_exit_updates_the_same_run(): void
+    {
+        $this->replaceScheduleEvents([]);
+        app(Schedule::class)->call(fn () => false)->name('monitor-exit-failure')->everyMinute();
+
+        $this->artisan('schedule:run')->assertSuccessful();
+
+        $this->assertSame(1, ScheduledTaskRun::query()->where('command', 'monitor-exit-failure')->count());
+        $this->assertSame(
+            ScheduledTaskRun::STATUS_FAILED,
+            ScheduledTaskRun::query()->where('command', 'monitor-exit-failure')->value('status')
+        );
+    }
+
+    public function test_business_metrics_are_stored_on_the_scheduled_run(): void
+    {
+        $this->replaceScheduleEvents([]);
+        app(Schedule::class)->call(function (): void {
+            $report = new ScheduledTaskExecutionReport;
+            $report->metrics = [
+                'records_checked' => 4,
+                'eligible' => 3,
+                'sent' => 1,
+                'skipped' => 1,
+                'failed' => 1,
+            ];
+            $report->errors = ['Mail transport rejected the message.'];
+            $report->error = 'Mail transport rejected the message.';
+            $report->summary = 'Checked 4 jobs. 3 eligible reminders: 1 sent, 1 skipped, 1 failed.';
+            $report->outcome = ScheduledTaskRun::STATUS_PARTIAL;
+            $report->publish('supply-jobs:send-completion-reminders', microtime(true));
+        })->name('supply-jobs:send-completion-reminders')->everyMinute();
+
+        $this->artisan('schedule:run')->assertSuccessful();
+
+        $run = ScheduledTaskRun::query()
+            ->where('command', 'supply-jobs:send-completion-reminders')
+            ->orderByDesc('id')
+            ->first();
+        $this->assertNotNull($run);
+        $this->assertSame(ScheduledTaskRun::STATUS_PARTIAL, $run->status);
+        $this->assertSame(4, $run->metrics['records_checked']);
+        $this->assertSame(1, $run->metrics['sent']);
+        $this->assertArrayNotHasKey('_outcome', $run->metrics);
+        $this->assertStringContainsString('1 sent', (string) $run->summary);
+        $this->assertStringContainsString('Mail transport rejected', (string) $run->error_message);
+        $this->assertSame(1, ScheduledTaskRun::query()->where('command', 'supply-jobs:send-completion-reminders')->count());
+    }
+
+    public function test_queue_worker_records_processed_and_failed_jobs(): void
+    {
+        QueueWorkerRunMetrics::resetState();
+        $argv = $_SERVER['argv'] ?? [];
+
+        try {
+            $this->replaceScheduleEvents([]);
+            app(Schedule::class)->call(function () use ($argv): void {
+                $_SERVER['argv'][] = 'queue:work';
+                $_SERVER['argv'][] = '--queue=default';
+                try {
+                    app(QueueWorkerRunMetrics::class)->recordProcessed();
+                    app(QueueWorkerRunMetrics::class)->recordFailed();
+                } finally {
+                    $_SERVER['argv'] = $argv;
+                }
+            })->name('queue:work --queue=default --stop-when-empty --tries=3 --max-time=50')->everyMinute();
+
+            $this->artisan('schedule:run')->assertSuccessful();
+        } finally {
+            $_SERVER['argv'] = $argv;
+            QueueWorkerRunMetrics::resetState();
+        }
+
+        $run = ScheduledTaskRun::query()->where('command', 'like', 'queue:work%')->orderByDesc('id')->first();
+        $this->assertNotNull($run);
+        $this->assertSame(ScheduledTaskRun::STATUS_PARTIAL, $run->status);
+        $this->assertSame(1, $run->metrics['jobs_processed']);
+        $this->assertSame(1, $run->metrics['jobs_failed']);
+        $this->assertSame('default', $run->metrics['queue']);
+        $this->assertArrayHasKey('pending_jobs_remaining', $run->metrics);
+        $this->assertArrayHasKey('duration_ms', $run->metrics);
+        $this->assertStringContainsString('Processed 1 jobs successfully', (string) $run->summary);
+        $this->assertStringContainsString('1 failed', (string) $run->summary);
+    }
+
     public function test_fresh_heartbeat_is_healthy_and_a_stale_heartbeat_is_down(): void
     {
         SchedulerHeartbeat::query()->create([
@@ -216,6 +305,13 @@ class SchedulerMonitoringTest extends TestCase
         if (! Schema::hasTable('scheduler_heartbeats')) {
             $this->artisan('migrate', [
                 '--path' => 'database/migrations/2026_12_15_180000_create_monitoring_tables.php',
+                '--force' => true,
+            ]);
+        }
+
+        if (Schema::hasTable('scheduled_task_runs') && ! Schema::hasColumn('scheduled_task_runs', 'metrics')) {
+            $this->artisan('migrate', [
+                '--path' => 'database/migrations/2026_12_16_160000_add_execution_metrics_to_scheduled_task_runs.php',
                 '--force' => true,
             ]);
         }

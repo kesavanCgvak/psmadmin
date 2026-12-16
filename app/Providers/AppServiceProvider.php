@@ -7,6 +7,7 @@ use App\Contracts\SmsProvider;
 use App\Http\Middleware\ProviderApiKeyMiddleware;
 use App\Listeners\LogEmailSending;
 use App\Listeners\LogEmailSent;
+use App\Services\Monitoring\QueueWorkerRunMetrics;
 use App\Services\Monitoring\ScheduledTaskMonitor;
 use App\Models\ChatConversation;
 use App\Models\ChatMessage;
@@ -20,6 +21,9 @@ use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Mail\Events\MessageSending;
 use Illuminate\Mail\Events\MessageSent;
+use Illuminate\Queue\Events\JobFailed;
+use Illuminate\Queue\Events\JobProcessed;
+use Illuminate\Queue\Events\WorkerStopping;
 use Illuminate\Pagination\Paginator;
 use Illuminate\Console\Events\ScheduledTaskFailed;
 use Illuminate\Console\Events\ScheduledTaskFinished;
@@ -99,6 +103,9 @@ class AppServiceProvider extends ServiceProvider
         Event::listen(ScheduledTaskFinished::class, [ScheduledTaskMonitor::class, 'finished']);
         Event::listen(ScheduledTaskFailed::class, [ScheduledTaskMonitor::class, 'failed']);
         Event::listen(ScheduledTaskSkipped::class, [ScheduledTaskMonitor::class, 'skipped']);
+        Event::listen(JobProcessed::class, [QueueWorkerRunMetrics::class, 'processed']);
+        Event::listen(JobFailed::class, [QueueWorkerRunMetrics::class, 'failed']);
+        Event::listen(WorkerStopping::class, [QueueWorkerRunMetrics::class, 'stopping']);
 
         RateLimiter::for('support-session-start', function (Request $request) {
             $bucket = $request->user()?->id

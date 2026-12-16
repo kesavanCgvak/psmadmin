@@ -24,6 +24,13 @@ class MonitoringAdminTest extends TestCase
                 '--force' => true,
             ]);
         }
+
+        if (Schema::hasTable('scheduled_task_runs') && ! Schema::hasColumn('scheduled_task_runs', 'metrics')) {
+            $this->artisan('migrate', [
+                '--path' => 'database/migrations/2026_12_16_160000_add_execution_metrics_to_scheduled_task_runs.php',
+                '--force' => true,
+            ]);
+        }
     }
 
     public function test_monitoring_pages_require_an_admin(): void
@@ -92,6 +99,44 @@ class MonitoringAdminTest extends TestCase
         $page->assertOk();
         $page->assertSee('page-marker-1');
         $page->assertDontSee('page-marker-26');
+    }
+
+    public function test_task_log_shows_the_execution_summary_and_metrics(): void
+    {
+        $admin = $this->admin();
+        $run = ScheduledTaskRun::query()->create([
+            'command' => 'supply-jobs:send-completion-reminders',
+            'status' => ScheduledTaskRun::STATUS_PARTIAL,
+            'started_at' => now(),
+            'finished_at' => now(),
+            'duration_ms' => 1500,
+            'summary' => 'Checked 4 jobs. 3 eligible reminders: 1 sent, 1 skipped, 1 failed.',
+            'error_message' => 'Mail transport rejected the message.',
+            'metrics' => [
+                'records_checked' => 4,
+                'eligible' => 3,
+                'sent' => 1,
+                'skipped' => 1,
+                'failed' => 1,
+                'errors' => ['Mail transport rejected the message.'],
+            ],
+        ]);
+
+        $this->actingAs($admin)
+            ->get(route('admin.monitoring.tasks.index', ['status' => ScheduledTaskRun::STATUS_PARTIAL]))
+            ->assertOk()
+            ->assertSee('Provider completion reminders')
+            ->assertSee('Partial success')
+            ->assertSee('Checked 4 jobs. 3 eligible reminders: 1 sent, 1 skipped, 1 failed.')
+            ->assertSee('View details')
+            ->assertSee('Mail transport rejected the message.');
+
+        $this->actingAs($admin)
+            ->get(route('admin.monitoring.tasks.show', $run))
+            ->assertOk()
+            ->assertSee('Checked 4 jobs. 3 eligible reminders: 1 sent, 1 skipped, 1 failed.')
+            ->assertSee('Successfully sent')
+            ->assertSee('Mail transport rejected the message.');
     }
 
     public function test_hubspot_log_filters_by_user_status_and_paginates(): void

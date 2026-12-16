@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "hirehop": {
+      "url": "https://hirehop.usefulapi.io/mcp"
+    },
+    "trello": {
+      "url": "https://mcp.trello.com/v1"
+    }
+  }
+}

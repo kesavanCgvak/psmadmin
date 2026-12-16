@@ -115,12 +115,13 @@ class TrialIncentiveService
     /**
      * Evaluate milestones and extend trial when newly earned.
      *
-     * @return array{applied: bool, bonus_months_applied: int, grants: array<int, array>, product_count: int}
+     * @return array{applied: bool, eligible: bool, bonus_months_applied: int, grants: array<int, array>, product_count: int}
      */
     public function evaluateAndApply(int $companyId): array
     {
         $empty = [
             'applied' => false,
+            'eligible' => false,
             'bonus_months_applied' => 0,
             'grants' => [],
             'product_count' => $this->countQualifiedProducts($companyId),
@@ -160,7 +161,7 @@ class TrialIncentiveService
         $remainingBonusCap = max(0, $maxBonusMonths - $alreadyEarnedBonus);
 
         if ($remainingBonusCap <= 0) {
-            return array_merge($empty, ['product_count' => $productCount]);
+            return array_merge($empty, ['product_count' => $productCount, 'eligible' => true]);
         }
 
         $monthsToApply = 0;
@@ -177,7 +178,7 @@ class TrialIncentiveService
         }
 
         if ($monthsToApply <= 0) {
-            return array_merge($empty, ['product_count' => $productCount]);
+            return array_merge($empty, ['product_count' => $productCount, 'eligible' => true]);
         }
 
         return DB::transaction(function () use (
@@ -195,6 +196,7 @@ class TrialIncentiveService
             if (! $subscription || ! $subscription->isOnTrial()) {
                 return [
                     'applied' => false,
+                    'eligible' => false,
                     'bonus_months_applied' => 0,
                     'grants' => [],
                     'product_count' => $productCount,
@@ -220,6 +222,7 @@ class TrialIncentiveService
             if ($applyMonths <= 0) {
                 return [
                     'applied' => false,
+                    'eligible' => $stillPending !== [],
                     'bonus_months_applied' => 0,
                     'grants' => [],
                     'product_count' => $productCount,
@@ -263,6 +266,7 @@ class TrialIncentiveService
 
             return [
                 'applied' => true,
+                'eligible' => true,
                 'bonus_months_applied' => $applyMonths,
                 'grants' => $createdGrants,
                 'product_count' => $productCount,

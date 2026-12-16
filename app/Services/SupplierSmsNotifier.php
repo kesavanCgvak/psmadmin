@@ -105,6 +105,17 @@ class SupplierSmsNotifier
      */
     public static function notifyIfNeeded(SupplyJob $supplyJob, RentalJob $rentalJob, User $user): bool
     {
+        return self::notifyOutcome($supplyJob, $rentalJob, $user)['outcome'] === 'queued';
+    }
+
+    /**
+     * Same decision as notifyIfNeeded, with a reason the scheduler can count.
+     * Queued, sent, and delivered are separate outcomes. This method only queues.
+     *
+     * @return array{outcome: string, eligible: bool, sms_log_id: ?int, reason: ?string, error: ?string}
+     */
+    public static function notifyOutcome(SupplyJob $supplyJob, RentalJob $rentalJob, User $user): array
+    {
         try {
             $jobBeginCarbon = Carbon::parse($rentalJob->from_date)->startOfDay();
             $daysUntilJob = Carbon::today()->diffInDays($jobBeginCarbon, false);
@@ -122,7 +133,7 @@ class SupplierSmsNotifier
             if ($jobBeginCarbon->lt(Carbon::today())) {
                 self::skip($supplyJob, $rentalJob, $company, null, self::skipReason(SmsLog::SKIP_PAST, $supplyJob, $company));
 
-                return false;
+                return self::decision('skipped', false, null, 'past');
             }
 
             if (! self::shouldSendSms($jobBeginCarbon)) {
@@ -132,7 +143,7 @@ class SupplierSmsNotifier
                 ]);
                 self::skip($supplyJob, $rentalJob, $company, null, self::skipReason(SmsLog::SKIP_OUTSIDE_WINDOW, $supplyJob, $company));
 
-                return false;
+                return self::decision('skipped', false, null, 'outside_window');
             }
 
             if (! $company) {
@@ -148,13 +159,13 @@ class SupplierSmsNotifier
                     self::skipReason(SmsLog::SKIP_COMPANY_MISSING, $supplyJob, null)
                 );
 
-                return false;
+                return self::decision('skipped', true, null, 'company_missing');
             }
 
             if (empty($company->default_contact_id)) {
                 self::skip($supplyJob, $rentalJob, $company, null, self::skipReason(SmsLog::SKIP_CONTACT_MISSING, $supplyJob, $company));
 
-                return false;
+                return self::decision('skipped', true, null, 'contact_missing');
             }
 
             $mobile = self::getSupplierMobile($company);
@@ -166,7 +177,7 @@ class SupplierSmsNotifier
                 ]);
                 self::skip($supplyJob, $rentalJob, $company, null, self::skipReason(SmsLog::SKIP_MOBILE_MISSING, $supplyJob, $company));
 
-                return false;
+                return self::decision('skipped', true, null, 'mobile_missing');
             }
 
             if (! app(SmsProvider::class)->isValidMobile($mobile)) {
@@ -177,7 +188,7 @@ class SupplierSmsNotifier
                 ]);
                 self::skip($supplyJob, $rentalJob, $company, $mobile, self::skipReason(SmsLog::SKIP_MOBILE_INVALID, $supplyJob, $company));
 
-                return false;
+                return self::decision('skipped', true, null, 'mobile_invalid');
             }
 
             $dateFormatId = $user->company?->date_format_id ?? $company->date_format_id;
@@ -191,7 +202,7 @@ class SupplierSmsNotifier
             $smsLogId = self::reserveSend($supplyJob, $rentalJob, $company, $mobile, $message);
 
             if (! $smsLogId) {
-                return false;
+                return self::decision('skipped', true, null, 'already_recorded');
             }
 
             Log::info('SupplierSmsNotifier: dispatching supplier SMS job.', [
@@ -224,15 +235,30 @@ class SupplierSmsNotifier
                 throw $e;
             }
 
-            return true;
+            return self::decision('queued', true, $smsLogId, null);
         } catch (\Throwable $e) {
+            $error = app(SmsLogger::class)->sanitizeError($e->getMessage());
             Log::error('SupplierSmsNotifier: failed to dispatch SMS job.', [
                 'supply_job_id' => $supplyJob->id,
-                'error' => app(SmsLogger::class)->sanitizeError($e->getMessage()),
+                'error' => $error,
             ]);
 
-            return false;
+            return self::decision('failed', true, null, 'dispatch_failed', $error);
         }
+    }
+
+    /**
+     * @return array{outcome: string, eligible: bool, sms_log_id: ?int, reason: ?string, error: ?string}
+     */
+    private static function decision(string $outcome, bool $eligible, ?int $smsLogId, ?string $reason, ?string $error = null): array
+    {
+        return [
+            'outcome' => $outcome,
+            'eligible' => $eligible,
+            'sms_log_id' => $smsLogId,
+            'reason' => $reason,
+            'error' => $error,
+        ];
     }
 
     /**

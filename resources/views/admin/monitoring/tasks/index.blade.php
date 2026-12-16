@@ -8,16 +8,11 @@
 
 @section('css')
     @include('partials.responsive-css')
+    <style>
+        .cron-summary { max-width: 280px; white-space: normal; }
+        .cron-counts { white-space: nowrap; }
+    </style>
 @stop
-
-@php
-    $statusTones = [
-        'started' => 'info',
-        'success' => 'success',
-        'failed' => 'danger',
-        'skipped' => 'warning',
-    ];
-@endphp
 
 @section('content')
     <div class="card">
@@ -45,7 +40,7 @@
                                 <select name="status" id="status" class="form-control">
                                     <option value="">All</option>
                                     @foreach($statuses as $status)
-                                        <option value="{{ $status }}" {{ request('status') === $status ? 'selected' : '' }}>{{ ucfirst($status) }}</option>
+                                        <option value="{{ $status }}" {{ request('status') === $status ? 'selected' : '' }}>{{ \App\Models\ScheduledTaskRun::labelFor($status) }}</option>
                                     @endforeach
                                 </select>
                             </div>
@@ -76,35 +71,81 @@
                 <table class="table table-bordered table-striped table-hover">
                     <thead>
                         <tr>
-                            <th>Task</th>
-                            <th>Command</th>
-                            <th>Status</th>
-                            <th>Started</th>
-                            <th>Finished</th>
+                            <th>Cron job</th>
+                            <th>When</th>
                             <th>Duration</th>
-                            <th>Last success</th>
-                            <th>Error</th>
+                            <th>Status</th>
+                            <th>Summary</th>
+                            <th>Processed</th>
+                            <th>Successful</th>
+                            <th>Skipped</th>
+                            <th>Failed</th>
                             <th></th>
                         </tr>
                     </thead>
                     <tbody>
                         @forelse($runs as $run)
+                            @php
+                                $counts = $run->executionCounts();
+                                $detailRows = \App\Support\ScheduledTaskMetrics::detailRows($run->command, $run->metrics);
+                                $metricErrors = \App\Support\ScheduledTaskMetrics::errors($run->metrics);
+                            @endphp
                             <tr>
                                 <td>{{ \App\Support\ScheduledTaskCatalog::name($run->command) }}</td>
-                                <td><code>{{ $run->command }}</code></td>
-                                <td>@include('admin.partials.status-badge', ['label' => ucfirst($run->status), 'tone' => $statusTones[$run->status] ?? 'secondary'])</td>
-                                <td>{{ $run->started_at?->timezone(config('app.timezone'))->format($datetimeFormat) }}</td>
-                                <td>{{ $run->finished_at?->timezone(config('app.timezone'))->format($datetimeFormat) ?: '—' }}</td>
-                                <td>{{ $run->durationLabel() }}</td>
-                                <td>{{ !empty($lastSuccess[$run->command]) ? \Illuminate\Support\Carbon::parse($lastSuccess[$run->command])->timezone(config('app.timezone'))->format($datetimeFormat) : '—' }}</td>
-                                <td>{{ \Illuminate\Support\Str::limit((string) $run->error_message, 80) }}</td>
-                                <td>
-                                    <a href="{{ route('admin.monitoring.tasks.show', $run) }}" class="btn btn-info btn-sm">View</a>
+                                <td class="text-nowrap">{{ $run->started_at?->timezone(config('app.timezone'))->format($datetimeFormat) ?: '—' }}</td>
+                                <td class="text-nowrap">{{ $run->durationLabel() }}</td>
+                                <td>@include('admin.partials.status-badge', ['label' => $run->statusLabel(), 'tone' => $run->statusTone()])</td>
+                                <td class="cron-summary">{{ $run->summary ?: 'No execution summary was recorded.' }}</td>
+                                <td class="cron-counts">{{ $counts['processed'] === null ? '—' : number_format($counts['processed']) }}</td>
+                                <td class="cron-counts">{{ $counts['successful'] === null ? '—' : number_format($counts['successful']) }}</td>
+                                <td class="cron-counts">{{ $counts['skipped'] === null ? '—' : number_format($counts['skipped']) }}</td>
+                                <td class="cron-counts">{{ $counts['failed'] === null ? '—' : number_format($counts['failed']) }}</td>
+                                <td class="text-nowrap">
+                                    <button type="button" class="btn btn-info btn-sm" data-toggle="collapse" data-target="#run-details-{{ $run->id }}" aria-expanded="false" aria-controls="run-details-{{ $run->id }}">View details</button>
+                                </td>
+                            </tr>
+                            <tr>
+                                <td colspan="10" class="p-0 border-0">
+                                    <div class="collapse" id="run-details-{{ $run->id }}">
+                                        <div class="p-3 bg-light border-bottom">
+                                            <p class="mb-2"><strong>Command:</strong> <code>{{ $run->command }}</code></p>
+                                            <p class="mb-2"><strong>Finished:</strong> {{ $run->finished_at?->timezone(config('app.timezone'))->format($datetimeFormat) ?: '—' }}</p>
+                                            <p class="mb-2"><strong>Summary:</strong> {{ $run->summary ?: 'No execution summary was recorded.' }}</p>
+                                            @if($detailRows !== [])
+                                                <div class="table-responsive">
+                                                    <table class="table table-sm table-bordered bg-white mb-2">
+                                                        <tbody>
+                                                            @foreach($detailRows as $detail)
+                                                                <tr>
+                                                                    <th class="w-25">{{ $detail['label'] }}</th>
+                                                                    <td>{{ $detail['value'] }}</td>
+                                                                </tr>
+                                                            @endforeach
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            @else
+                                                <p class="text-muted mb-2">No execution metrics were recorded.</p>
+                                            @endif
+                                            <p class="mb-2"><strong>Error:</strong> {{ $run->error_message ?: 'No error recorded.' }}</p>
+                                            @if($metricErrors !== [])
+                                                <ul class="mb-2">
+                                                    @foreach($metricErrors as $metricError)
+                                                        <li>{{ $metricError }}</li>
+                                                    @endforeach
+                                                </ul>
+                                            @endif
+                                            @if($run->output)
+                                                <p class="mb-2"><strong>Note:</strong> {{ $run->output }}</p>
+                                            @endif
+                                            <a href="{{ route('admin.monitoring.tasks.show', $run) }}" class="btn btn-default btn-sm">Open full record</a>
+                                        </div>
+                                    </div>
                                 </td>
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="9" class="text-center text-muted py-4">No scheduled task runs found.</td>
+                                <td colspan="10" class="text-center text-muted py-4">No scheduled task runs found.</td>
                             </tr>
                         @endforelse
                     </tbody>

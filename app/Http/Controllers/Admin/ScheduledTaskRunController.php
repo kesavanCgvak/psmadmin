@@ -5,8 +5,8 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\ScheduledTaskRun;
 use App\Support\ScheduledTaskCatalog;
+use App\Support\ScheduledTaskMetrics;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 
 class ScheduledTaskRunController extends Controller
 {
@@ -32,15 +32,6 @@ class ScheduledTaskRunController extends Controller
 
         $runs = $query->paginate(config('app.admin_list_per_page', 25))->withQueryString();
 
-        $commandsOnPage = $runs->getCollection()->pluck('command')->unique()->filter()->values();
-        $lastSuccess = ScheduledTaskRun::query()
-            ->select('command', DB::raw('MAX(finished_at) as last_finished_at'))
-            ->where('status', ScheduledTaskRun::STATUS_SUCCESS)
-            ->when($commandsOnPage->isNotEmpty(), fn ($builder) => $builder->whereIn('command', $commandsOnPage))
-            ->when($commandsOnPage->isEmpty(), fn ($builder) => $builder->whereRaw('1 = 0'))
-            ->groupBy('command')
-            ->pluck('last_finished_at', 'command');
-
         $commands = ScheduledTaskRun::query()
             ->select('command')
             ->distinct()
@@ -50,10 +41,10 @@ class ScheduledTaskRunController extends Controller
         return view('admin.monitoring.tasks.index', [
             'runs' => $runs,
             'commands' => $commands,
-            'lastSuccess' => $lastSuccess,
             'statuses' => [
                 ScheduledTaskRun::STATUS_STARTED,
                 ScheduledTaskRun::STATUS_SUCCESS,
+                ScheduledTaskRun::STATUS_PARTIAL,
                 ScheduledTaskRun::STATUS_FAILED,
                 ScheduledTaskRun::STATUS_SKIPPED,
             ],
@@ -73,6 +64,8 @@ class ScheduledTaskRunController extends Controller
             'run' => $scheduledTaskRun,
             'taskName' => ScheduledTaskCatalog::name($scheduledTaskRun->command),
             'lastSuccess' => $lastSuccess,
+            'detailRows' => ScheduledTaskMetrics::detailRows($scheduledTaskRun->command, $scheduledTaskRun->metrics),
+            'metricErrors' => ScheduledTaskMetrics::errors($scheduledTaskRun->metrics),
             'datetimeFormat' => config('app.datetime_format', 'M d, Y H:i'),
         ]);
     }

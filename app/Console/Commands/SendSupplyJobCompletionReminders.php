@@ -2,14 +2,20 @@
 
 namespace App\Console\Commands;
 
+use App\Console\Commands\Concerns\RecordsScheduledExecution;
+use App\Helpers\EmailHelper;
+use App\Models\EmailLog;
+use App\Models\ScheduledTaskRun;
 use App\Models\SupplyJob;
 use App\Models\SupplyJobCompletionReminder;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\Mail;
+use Throwable;
 
 class SendSupplyJobCompletionReminders extends Command
 {
+    use RecordsScheduledExecution;
+
     /**
      * Reminder schedule: days after unpack date (follow-up up to 30 days).
      */
@@ -21,54 +27,133 @@ class SendSupplyJobCompletionReminders extends Command
 
     public function handle(): int
     {
-        $today = Carbon::today();
-        $sent = 0;
+        return $this->recordScheduledExecution(function ($report): int {
+            $today = Carbon::today();
+            $checked = 0;
+            $eligible = 0;
+            $sent = 0;
+            $skipped = 0;
+            $failed = 0;
+            $alreadySent = 0;
+            $notDue = 0;
+            $missingRecipient = 0;
+            $notSent = 0;
+            $report->metrics = [
+                'records_checked' => 0,
+                'eligible' => 0,
+                'sent' => 0,
+                'skipped' => 0,
+                'failed' => 0,
+            ];
 
-        $jobs = SupplyJob::with(['provider.defaultContact.profile', 'rentalJob'])
-            ->where('status', 'accepted')
-            ->whereNotNull('unpacking_date')
-            ->get();
+            $jobs = SupplyJob::with(['provider.defaultContact.profile', 'rentalJob'])
+                ->where('status', 'accepted')
+                ->whereNotNull('unpacking_date')
+                ->get();
 
-        foreach ($jobs as $supplyJob) {
-            $unpackDate = Carbon::parse($supplyJob->unpacking_date)->startOfDay();
-            if ($unpackDate->isFuture()) {
-                continue;
-            }
-
-            $email = data_get($supplyJob, 'provider.defaultContact.profile.email');
-            if (!$email) {
-                continue;
-            }
-
-            $sentReminderDays = $supplyJob->completionReminders()->pluck('days_after_unpack')->all();
-
-            foreach (self::REMINDER_DAYS as $days) {
-                if (in_array($days, $sentReminderDays, true)) {
+            foreach ($jobs as $supplyJob) {
+                $checked++;
+                $unpackDate = Carbon::parse($supplyJob->unpacking_date)->startOfDay();
+                if ($unpackDate->isFuture()) {
+                    $notDue++;
                     continue;
                 }
-                $reminderDate = $unpackDate->copy()->addDays($days);
-                if ($today->lt($reminderDate)) {
-                    continue;
+
+                $email = data_get($supplyJob, 'provider.defaultContact.profile.email');
+                $sentReminderDays = $supplyJob->completionReminders()->pluck('days_after_unpack')->all();
+
+                foreach (self::REMINDER_DAYS as $days) {
+                    if (in_array($days, $sentReminderDays, true)) {
+                        $alreadySent++;
+                        continue;
+                    }
+                    $reminderDate = $unpackDate->copy()->addDays($days);
+                    if ($today->lt($reminderDate)) {
+                        $notDue++;
+                        continue;
+                    }
+
+                    $eligible++;
+                    if (! $email) {
+                        $skipped++;
+                        $missingRecipient++;
+                        continue;
+                    }
+
+                    $beforeLogId = (int) (EmailLog::query()->max('id') ?? 0);
+                    try {
+                        $delivered = $this->sendReminder($supplyJob, $days, $unpackDate, $email);
+                    } catch (Throwable $e) {
+                        $failed++;
+                        $report->addError($e->getMessage());
+                        continue;
+                    }
+
+                    if ($delivered) {
+                        SupplyJobCompletionReminder::create([
+                            'supply_job_id' => $supplyJob->id,
+                            'days_after_unpack' => $days,
+                            'sent_at' => now(),
+                        ]);
+                        $sent++;
+                        $sentReminderDays[] = $days;
+                        continue;
+                    }
+
+                    $failure = EmailLog::query()
+                        ->where('id', '>', $beforeLogId)
+                        ->where('status', EmailLog::STATUS_FAILED)
+                        ->orderByDesc('id')
+                        ->value('failure_reason');
+
+                    if (is_string($failure) && $failure !== '') {
+                        $failed++;
+                        $report->addError($failure);
+                    } else {
+                        $skipped++;
+                        $notSent++;
+                    }
                 }
-
-                $this->sendReminder($supplyJob, $days, $unpackDate, $email);
-                SupplyJobCompletionReminder::create([
-                    'supply_job_id' => $supplyJob->id,
-                    'days_after_unpack' => $days,
-                    'sent_at' => now(),
-                ]);
-                $sent++;
             }
-        }
 
-        if ($sent > 0) {
-            $this->info("Sent {$sent} completion reminder(s).");
-        }
+            $metrics = [
+                'records_checked' => $checked,
+                'eligible' => $eligible,
+                'sent' => $sent,
+                'skipped' => $skipped,
+                'failed' => $failed,
+                'already_sent' => $alreadySent,
+                'not_due' => $notDue,
+                'missing_recipient' => $missingRecipient,
+                'template_disabled' => $notSent,
+            ];
+            $report->metrics = $metrics;
+            $summary = "Checked {$checked} jobs. {$eligible} eligible reminders: {$sent} sent, {$skipped} skipped, {$failed} failed.";
+            $outcome = $this->businessOutcome($sent, $failed);
+            $report->summary = $summary;
+            $report->outcome = $outcome;
 
-        return self::SUCCESS;
+            if ($sent > 0) {
+                $this->info("Sent {$sent} completion reminder(s).");
+            }
+
+            return self::SUCCESS;
+        });
     }
 
-    private function sendReminder(SupplyJob $supplyJob, int $daysAfterUnpack, Carbon $unpackDate, string $email): void
+    private function businessOutcome(int $sent, int $failed): string
+    {
+        if ($failed > 0 && $sent > 0) {
+            return ScheduledTaskRun::STATUS_PARTIAL;
+        }
+        if ($failed > 0 && $sent === 0) {
+            return ScheduledTaskRun::STATUS_FAILED;
+        }
+
+        return ScheduledTaskRun::STATUS_SUCCESS;
+    }
+
+    private function sendReminder(SupplyJob $supplyJob, int $daysAfterUnpack, Carbon $unpackDate, string $email): bool
     {
         $rentalJob = $supplyJob->rentalJob;
         $daysSinceUnpack = $unpackDate->diffInDays(Carbon::today());
@@ -88,9 +173,8 @@ class SendSupplyJobCompletionReminders extends Command
             'current_year' => (string) date('Y'),
         ];
 
-        \App\Helpers\EmailHelper::send('jobCompletionReminder', $mailContent, function ($message) use ($email) {
+        return EmailHelper::send('jobCompletionReminder', $mailContent, function ($message) use ($email) {
             $message->to($email)
-                // Subject is set from template
                 ->from(config('mail.from.address'), config('mail.from.name'));
         });
     }

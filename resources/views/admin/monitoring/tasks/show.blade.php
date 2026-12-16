@@ -10,15 +10,6 @@
     @include('partials.responsive-css')
 @stop
 
-@php
-    $statusTones = [
-        'started' => 'info',
-        'success' => 'success',
-        'failed' => 'danger',
-        'skipped' => 'warning',
-    ];
-@endphp
-
 @section('content')
     <div class="card">
         <div class="card-header">
@@ -29,7 +20,9 @@
                 <dt class="col-sm-3">Command</dt>
                 <dd class="col-sm-9"><code>{{ $run->command }}</code></dd>
                 <dt class="col-sm-3">Status</dt>
-                <dd class="col-sm-9">@include('admin.partials.status-badge', ['label' => ucfirst($run->status), 'tone' => $statusTones[$run->status] ?? 'secondary'])</dd>
+                <dd class="col-sm-9">@include('admin.partials.status-badge', ['label' => $run->statusLabel(), 'tone' => $run->statusTone()])</dd>
+                <dt class="col-sm-3">Summary</dt>
+                <dd class="col-sm-9">{{ $run->summary ?: 'No execution summary was recorded.' }}</dd>
                 <dt class="col-sm-3">Started</dt>
                 <dd class="col-sm-9">{{ $run->started_at?->timezone(config('app.timezone'))->format($datetimeFormat) ?: '—' }}</dd>
                 <dt class="col-sm-3">Finished</dt>
@@ -50,9 +43,45 @@
     </div>
 
     <div class="card">
+        <div class="card-header"><h3 class="card-title">Execution metrics</h3></div>
+        <div class="card-body">
+            @php $counts = $run->executionCounts(); @endphp
+            <div class="row mb-3">
+                <div class="col-sm-3"><strong>Processed</strong><div>{{ $counts['processed'] === null ? '—' : number_format($counts['processed']) }}</div></div>
+                <div class="col-sm-3"><strong>Successful</strong><div>{{ $counts['successful'] === null ? '—' : number_format($counts['successful']) }}</div></div>
+                <div class="col-sm-3"><strong>Skipped</strong><div>{{ $counts['skipped'] === null ? '—' : number_format($counts['skipped']) }}</div></div>
+                <div class="col-sm-3"><strong>Failed</strong><div>{{ $counts['failed'] === null ? '—' : number_format($counts['failed']) }}</div></div>
+            </div>
+            @if($detailRows !== [])
+                <div class="table-responsive">
+                    <table class="table table-sm table-bordered mb-0">
+                        <tbody>
+                            @foreach($detailRows as $detail)
+                                <tr>
+                                    <th class="w-25">{{ $detail['label'] }}</th>
+                                    <td style="white-space: pre-wrap;">{{ $detail['value'] }}</td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            @else
+                <p class="text-muted mb-0">No execution metrics were recorded.</p>
+            @endif
+        </div>
+    </div>
+
+    <div class="card">
         <div class="card-header"><h3 class="card-title">Error</h3></div>
         <div class="card-body">
             <pre class="mb-0" style="white-space: pre-wrap;">{{ $run->error_message ?: 'No error recorded.' }}</pre>
+            @if($metricErrors !== [])
+                <ul class="mt-3 mb-0">
+                    @foreach($metricErrors as $metricError)
+                        <li>{{ $metricError }}</li>
+                    @endforeach
+                </ul>
+            @endif
         </div>
     </div>
 
