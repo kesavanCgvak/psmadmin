@@ -48,6 +48,7 @@ class ChatDatabaseQueueTest extends TestCase
         $this->assertStringContainsString('--tries=3', $worker->command);
         $this->assertStringContainsString('--max-time=50', $worker->command);
         $this->assertTrue($worker->withoutOverlapping);
+        $this->assertSame(5, $worker->expiresAt);
         $this->assertSame('* * * * *', $worker->expression);
         $this->assertFalse($worker->runInBackground);
 

@@ -4,8 +4,10 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Services\AdminDashboardService;
+use App\Services\Monitoring\SchedulerHealthService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Throwable;
 
 class DashboardController extends Controller
 {
@@ -25,10 +27,18 @@ class DashboardController extends Controller
         $dashboard['audience']['online_now'] = $this->dashboardService->onlineNow();
         $dashboard['audience']['signed_in_today'] = $this->dashboardService->signedInToday();
 
+        try {
+            $monitoring = app(SchedulerHealthService::class)->dashboard();
+        } catch (Throwable $e) {
+            report($e);
+            $monitoring = null;
+        }
+
         return view('dashboard', [
             'dashboard' => $dashboard,
             'range' => $range,
             'rangeOptions' => AdminDashboardService::RANGES,
+            'monitoring' => $monitoring,
         ]);
     }
 }

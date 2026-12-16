@@ -31,6 +31,37 @@
             </div>
         @endunless
 
+        @if(!empty($monitoring))
+            <section class="psm-section" aria-label="Operations monitoring">
+                <div class="psm-section-head">
+                    <h2>Operations</h2>
+                    <a href="{{ $monitoring['scheduler_url'] }}">Scheduler health</a>
+                </div>
+                <div class="psm-stat-row">
+                    <div>
+                        <span>Scheduler</span>
+                        <strong>{{ ucfirst($monitoring['status']) }}</strong>
+                    </div>
+                    <div>
+                        <span>Last heartbeat</span>
+                        <strong>{{ $monitoring['heartbeat_label'] }}</strong>
+                    </div>
+                    <div>
+                        <span>Failed cron runs (24h)</span>
+                        <strong><a href="{{ $monitoring['tasks_url'] }}">{{ number_format($monitoring['failed_task_runs_24h']) }}</a></strong>
+                    </div>
+                    <div>
+                        <span>Overdue jobs</span>
+                        <strong><a href="{{ $monitoring['scheduler_url'] }}">{{ number_format($monitoring['overdue_count']) }}</a></strong>
+                    </div>
+                    <div>
+                        <span>HubSpot failures (24h)</span>
+                        <strong><a href="{{ $monitoring['hubspot_url'] }}">{{ number_format($monitoring['hubspot_failed_24h']) }}</a></strong>
+                    </div>
+                </div>
+            </section>
+        @endif
+
         <section class="psm-kpis" aria-label="Business overview">
             @foreach($dashboard['kpis'] as $kpi)
                 <a class="psm-kpi" href="{{ $kpi['href'] }}">

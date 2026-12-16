@@ -2,10 +2,12 @@
 
 namespace App\Providers;
 
+use App\Console\Scheduling\HeartbeatScheduleRunCommand;
 use App\Contracts\SmsProvider;
 use App\Http\Middleware\ProviderApiKeyMiddleware;
 use App\Listeners\LogEmailSending;
 use App\Listeners\LogEmailSent;
+use App\Services\Monitoring\ScheduledTaskMonitor;
 use App\Models\ChatConversation;
 use App\Models\ChatMessage;
 use App\Models\Equipment;
@@ -19,6 +21,11 @@ use Illuminate\Http\Request;
 use Illuminate\Mail\Events\MessageSending;
 use Illuminate\Mail\Events\MessageSent;
 use Illuminate\Pagination\Paginator;
+use Illuminate\Console\Events\ScheduledTaskFailed;
+use Illuminate\Console\Events\ScheduledTaskFinished;
+use Illuminate\Console\Events\ScheduledTaskSkipped;
+use Illuminate\Console\Events\ScheduledTaskStarting;
+use Illuminate\Console\Scheduling\ScheduleRunCommand;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
@@ -37,6 +44,21 @@ class AppServiceProvider extends ServiceProvider
             return config('services.sms.driver') === 'textmagic'
                 ? new TextMagicService
                 : new TwilioService;
+        });
+
+        $this->app->singleton(ScheduledTaskMonitor::class);
+
+        // ArtisanServiceProvider is deferred and binds the framework command
+        // when it is first resolved. Replace that binding before the instance
+        // is built so both cron.php and `php artisan schedule:run` record a
+        // heartbeat even when no task is due.
+        $this->app->beforeResolving(ScheduleRunCommand::class, function ($command, $parameters, $app): void {
+            if ($app->bound('monitoring.schedule_run_replaced')) {
+                return;
+            }
+
+            $app->instance('monitoring.schedule_run_replaced', true);
+            $app->singleton(ScheduleRunCommand::class, HeartbeatScheduleRunCommand::class);
         });
     }
 
@@ -73,6 +95,10 @@ class AppServiceProvider extends ServiceProvider
 
         Event::listen(MessageSending::class, LogEmailSending::class);
         Event::listen(MessageSent::class, LogEmailSent::class);
+        Event::listen(ScheduledTaskStarting::class, [ScheduledTaskMonitor::class, 'starting']);
+        Event::listen(ScheduledTaskFinished::class, [ScheduledTaskMonitor::class, 'finished']);
+        Event::listen(ScheduledTaskFailed::class, [ScheduledTaskMonitor::class, 'failed']);
+        Event::listen(ScheduledTaskSkipped::class, [ScheduledTaskMonitor::class, 'skipped']);
 
         RateLimiter::for('support-session-start', function (Request $request) {
             $bucket = $request->user()?->id

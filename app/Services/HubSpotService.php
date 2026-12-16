@@ -220,11 +220,16 @@ class HubSpotService
             );
         }
 
+        $contactId = $response->json('id') ?? ($response->json('results.0.id') ?? null);
+        $contactId = $contactId === null || $contactId === '' ? null : (string) $contactId;
+
         Log::info('HubSpot API request completed.', array_merge($logContext, [
             'status' => $status,
             'duration_ms' => $durationMs,
-            'hubspot_contact_id' => $response->json('id') ?? ($response->json('results.0.id') ?? null),
+            'hubspot_contact_id' => $contactId,
         ]));
+
+        $this->recordApiLog($logContext, $operation, 'success', $status, $contactId, $durationMs, null);
 
         return $response;
     }
@@ -234,12 +239,52 @@ class HubSpotService
      */
     private function logFailed(array $logContext, float $started, int $status, string $message, mixed $contactId = null): void
     {
+        $cleanContactId = $contactId !== null && $contactId !== '' ? (string) $contactId : null;
+        $durationMs = $this->durationMs($started);
+
         Log::error('HubSpot API request failed.', array_merge($logContext, [
             'status' => $status,
-            'duration_ms' => $this->durationMs($started),
+            'duration_ms' => $durationMs,
             'error' => self::sanitize($message),
-            'hubspot_contact_id' => $contactId !== null && $contactId !== '' ? (string) $contactId : null,
+            'hubspot_contact_id' => $cleanContactId,
         ]));
+
+        $this->recordApiLog(
+            $logContext,
+            (string) ($logContext['operation'] ?? 'upsert'),
+            'failed',
+            $status,
+            $cleanContactId,
+            $durationMs,
+            $message,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $logContext
+     */
+    private function recordApiLog(
+        array $logContext,
+        string $operation,
+        string $status,
+        int $httpStatus,
+        ?string $contactId,
+        int $durationMs,
+        ?string $error,
+    ): void {
+        try {
+            app(HubSpotSyncLogger::class)->apiAttempt(
+                $logContext,
+                $operation,
+                $status,
+                $httpStatus,
+                $contactId,
+                $durationMs,
+                $error,
+            );
+        } catch (Throwable $e) {
+            report($e);
+        }
     }
 
     private function durationMs(float $started): int

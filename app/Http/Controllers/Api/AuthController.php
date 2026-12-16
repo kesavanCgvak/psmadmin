@@ -1091,12 +1091,31 @@ class AuthController extends Controller
         Log::info('HubSpot contact creation requested.', $context);
 
         try {
+            app(\App\Services\HubSpotSyncLogger::class)->requested($user, $correlationId);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+
+        try {
             SyncUserToHubSpot::dispatch($user->id, $correlationId);
         } catch (\Throwable $e) {
             Log::error('HubSpot synchronization requires retry.', array_merge($context, [
                 'error' => HubSpotService::sanitize($e->getMessage()),
                 'exception_class' => $e::class,
             ]));
+            try {
+                app(\App\Services\HubSpotSyncLogger::class)->failed(
+                    $user->id,
+                    $user->company_id,
+                    $correlationId,
+                    0,
+                    null,
+                    $e->getMessage(),
+                    null,
+                );
+            } catch (\Throwable $logError) {
+                report($logError);
+            }
         }
     }
 }

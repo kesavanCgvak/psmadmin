@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Exceptions\HubSpotSyncException;
 use App\Models\User;
 use App\Services\HubSpotService;
+use App\Services\HubSpotSyncLogger;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -67,9 +68,20 @@ class SyncUserToHubSpot implements ShouldQueue
             Log::warning('HubSpot contact creation skipped: user not found.', array_merge($context, [
                 'final_status' => 'skipped_user_not_found',
             ]));
+            $this->trace(function (HubSpotSyncLogger $logger) use ($correlationId): void {
+                $logger->started($this->userId, null, $correlationId, $this->attempts());
+                $logger->skipped($this->userId, null, $correlationId, $this->attempts(), 'User not found.');
+            });
 
             return;
         }
+
+        $this->trace(fn (HubSpotSyncLogger $logger) => $logger->started(
+            $user->id,
+            $user->company_id,
+            $correlationId,
+            $this->attempts(),
+        ));
 
         $context = array_merge($context, [
             'company_id' => $user->company_id,
@@ -82,6 +94,13 @@ class SyncUserToHubSpot implements ShouldQueue
             Log::info('HubSpot contact creation skipped: user not email-verified.', array_merge($context, [
                 'final_status' => 'skipped_not_verified',
             ]));
+            $this->trace(fn (HubSpotSyncLogger $logger) => $logger->skipped(
+                $user->id,
+                $user->company_id,
+                $correlationId,
+                $this->attempts(),
+                'User is not email-verified.',
+            ));
 
             return;
         }
@@ -92,6 +111,13 @@ class SyncUserToHubSpot implements ShouldQueue
             Log::warning('HubSpot contact creation skipped: user has no email.', array_merge($context, [
                 'final_status' => 'skipped_no_email',
             ]));
+            $this->trace(fn (HubSpotSyncLogger $logger) => $logger->skipped(
+                $user->id,
+                $user->company_id,
+                $correlationId,
+                $this->attempts(),
+                'User has no email.',
+            ));
 
             return;
         }
@@ -106,6 +132,15 @@ class SyncUserToHubSpot implements ShouldQueue
                 'duration_ms' => $this->durationMs($started),
                 'final_status' => 'failed_not_configured',
             ]));
+            $this->trace(fn (HubSpotSyncLogger $logger) => $logger->failed(
+                $user->id,
+                $user->company_id,
+                $correlationId,
+                $this->attempts(),
+                0,
+                'HubSpot access token is not configured.',
+                null,
+            ));
 
             return;
         }
@@ -135,6 +170,14 @@ class SyncUserToHubSpot implements ShouldQueue
                 'final_status' => $result['reused'] ? 'reused' : 'created',
             ])
         );
+        $this->trace(fn (HubSpotSyncLogger $logger) => $logger->succeeded(
+            $user->id,
+            $user->company_id,
+            $correlationId,
+            $this->attempts(),
+            $result['id'],
+            $this->durationMs($started),
+        ));
     }
 
     public function failed(Throwable $e): void
@@ -156,6 +199,13 @@ class SyncUserToHubSpot implements ShouldQueue
             'retry_attempt' => $this->attempts(),
             'final_status' => 'failed',
         ]);
+        $this->trace(fn (HubSpotSyncLogger $logger) => $logger->finalFailure(
+            $user->id,
+            $user->company_id,
+            $this->correlationId,
+            $this->attempts(),
+            $e->getMessage(),
+        ));
     }
 
     /**
@@ -180,6 +230,15 @@ class SyncUserToHubSpot implements ShouldQueue
                 'duration_ms' => $this->durationMs($started),
                 'final_status' => 'retrying',
             ]));
+            $this->trace(fn (HubSpotSyncLogger $logger) => $logger->retrying(
+                $user->id,
+                $user->company_id,
+                $context['correlation_id'] ?? null,
+                $attempt,
+                $e->status,
+                $error,
+                $e->contactId,
+            ));
 
             $this->release($delay);
 
@@ -195,6 +254,24 @@ class SyncUserToHubSpot implements ShouldQueue
             'duration_ms' => $this->durationMs($started),
             'final_status' => 'failed',
         ]));
+        $this->trace(fn (HubSpotSyncLogger $logger) => $logger->failed(
+            $user->id,
+            $user->company_id,
+            $context['correlation_id'] ?? null,
+            $attempt,
+            $e->status,
+            $error,
+            $e->contactId,
+        ));
+    }
+
+    private function trace(callable $callback): void
+    {
+        try {
+            $callback(app(HubSpotSyncLogger::class));
+        } catch (Throwable $e) {
+            report($e);
+        }
     }
 
     private function mark(User $user, string $status, ?string $error = null, ?string $contactId = null): void

@@ -16,6 +16,9 @@ use App\Http\Controllers\Admin\CurrencyManagementController;
 use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\DateFormatManagementController;
 use App\Http\Controllers\Admin\EmailLogController;
+use App\Http\Controllers\Admin\HubSpotSyncLogController;
+use App\Http\Controllers\Admin\ScheduledTaskRunController;
+use App\Http\Controllers\Admin\SchedulerHealthController;
 use App\Http\Controllers\Admin\EmailTemplateController;
 use App\Http\Controllers\Admin\EquipmentManagementController;
 use App\Http\Controllers\Admin\InventoryAiRejectedProductController;
@@ -398,6 +401,18 @@ Route::middleware(['auth', 'verified', 'admin.access'])->prefix('admin')->name('
         ->name('activity-logs.show');
     Route::post('/activity-logs/{activityLog}/restore', [ActivityLogController::class, 'restore'])
         ->name('activity-logs.restore');
+
+    Route::get('/monitoring/scheduler', [SchedulerHealthController::class, 'index'])
+        ->name('monitoring.scheduler');
+    Route::get('/monitoring/tasks', [ScheduledTaskRunController::class, 'index'])
+        ->name('monitoring.tasks.index');
+    Route::get('/monitoring/tasks/{scheduledTaskRun}', [ScheduledTaskRunController::class, 'show'])
+        ->name('monitoring.tasks.show');
+
+    Route::get('/integrations/hubspot', [HubSpotSyncLogController::class, 'index'])
+        ->name('integrations.hubspot.index');
+    Route::get('/integrations/hubspot/{hubSpotSyncLog}', [HubSpotSyncLogController::class, 'show'])
+        ->name('integrations.hubspot.show');
 });
 
 require __DIR__.'/auth.php';

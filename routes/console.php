@@ -30,8 +30,11 @@ Schedule::command('sms:send-eligible-supplier-notifications')
 // Shared hosting cannot keep a daemon alive. The existing once-a-minute cron
 // (cron.php -> schedule:run) drains the database queue, then exits.
 // Job-level $tries still override --tries. --max-time stops a long run.
+// The overlap lock expires after 5 minutes: longer than --max-time (50s),
+// the longest queued job timeout (70s), and the database queue retry_after
+// (90s), so a killed worker cannot block later drains for 24 hours.
 Schedule::command(
     'queue:work --queue=default --stop-when-empty --tries=3 --max-time=50'
 )
     ->everyMinute()
-    ->withoutOverlapping();
+    ->withoutOverlapping(5);

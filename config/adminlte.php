@@ -488,6 +488,27 @@ return [
                     'route' => 'admin.rental-software-company-logos.index',
                     'icon' => 'fas fa-fw fa-images',
                 ],
+                [
+                    'text' => 'HubSpot Logs',
+                    'route' => 'admin.integrations.hubspot.index',
+                    'icon' => 'fas fa-fw fa-address-book',
+                ],
+            ],
+        ],
+        [
+            'text' => 'Monitoring',
+            'icon' => 'fas fa-fw fa-heartbeat',
+            'submenu' => [
+                [
+                    'text' => 'Scheduler Health',
+                    'route' => 'admin.monitoring.scheduler',
+                    'icon' => 'fas fa-fw fa-heartbeat',
+                ],
+                [
+                    'text' => 'Cron Job Logs',
+                    'route' => 'admin.monitoring.tasks.index',
+                    'icon' => 'fas fa-fw fa-clock',
+                ],
             ],
         ],
         [
