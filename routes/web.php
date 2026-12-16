@@ -402,12 +402,14 @@ Route::middleware(['auth', 'verified', 'admin.access'])->prefix('admin')->name('
     Route::post('/activity-logs/{activityLog}/restore', [ActivityLogController::class, 'restore'])
         ->name('activity-logs.restore');
 
-    Route::get('/monitoring/scheduler', [SchedulerHealthController::class, 'index'])
-        ->name('monitoring.scheduler');
-    Route::get('/monitoring/tasks', [ScheduledTaskRunController::class, 'index'])
-        ->name('monitoring.tasks.index');
-    Route::get('/monitoring/tasks/{scheduledTaskRun}', [ScheduledTaskRunController::class, 'show'])
-        ->name('monitoring.tasks.show');
+    Route::middleware('monitoring.owner')->group(function () {
+        Route::get('/monitoring/scheduler', [SchedulerHealthController::class, 'index'])
+            ->name('monitoring.scheduler');
+        Route::get('/monitoring/tasks', [ScheduledTaskRunController::class, 'index'])
+            ->name('monitoring.tasks.index');
+        Route::get('/monitoring/tasks/{scheduledTaskRun}', [ScheduledTaskRunController::class, 'show'])
+            ->name('monitoring.tasks.show');
+    });
 
     Route::get('/integrations/hubspot', [HubSpotSyncLogController::class, 'index'])
         ->name('integrations.hubspot.index');

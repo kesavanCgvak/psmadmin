@@ -6,8 +6,10 @@ use App\Models\Company;
 use App\Models\HubSpotSyncLog;
 use App\Models\ScheduledTaskRun;
 use App\Models\User;
+use App\Models\UserProfile;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Schema;
+use JeroenNoten\LaravelAdminLte\AdminLte;
 use Tests\TestCase;
 
 class MonitoringAdminTest extends TestCase
@@ -57,8 +59,6 @@ class MonitoringAdminTest extends TestCase
 
     public function test_task_log_filters_and_paginates(): void
     {
-        $admin = $this->admin();
-
         ScheduledTaskRun::query()->create([
             'command' => 'supply-jobs:send-completion-reminders',
             'status' => ScheduledTaskRun::STATUS_FAILED,
@@ -84,7 +84,7 @@ class MonitoringAdminTest extends TestCase
             ]);
         }
 
-        $filtered = $this->actingAs($admin)->get(route('admin.monitoring.tasks.index', [
+        $filtered = $this->actingAs($this->monitoringOwner())->get(route('admin.monitoring.tasks.index', [
             'status' => 'failed',
             'command' => 'supply-jobs:send-completion-reminders',
         ]));
@@ -92,7 +92,7 @@ class MonitoringAdminTest extends TestCase
         $filtered->assertSee('failure-marker-visible');
         $filtered->assertDontSee('page-marker-1');
 
-        $page = $this->actingAs($admin)->get(route('admin.monitoring.tasks.index', [
+        $page = $this->actingAs($this->monitoringOwner())->get(route('admin.monitoring.tasks.index', [
             'command' => 'queue:work --queue=default --stop-when-empty --tries=3 --max-time=50',
             'page' => 2,
         ]));
@@ -103,7 +103,7 @@ class MonitoringAdminTest extends TestCase
 
     public function test_task_log_shows_the_execution_summary_and_metrics(): void
     {
-        $admin = $this->admin();
+        $owner = $this->monitoringOwner();
         $run = ScheduledTaskRun::query()->create([
             'command' => 'supply-jobs:send-completion-reminders',
             'status' => ScheduledTaskRun::STATUS_PARTIAL,
@@ -122,7 +122,7 @@ class MonitoringAdminTest extends TestCase
             ],
         ]);
 
-        $this->actingAs($admin)
+        $this->actingAs($owner)
             ->get(route('admin.monitoring.tasks.index', ['status' => ScheduledTaskRun::STATUS_PARTIAL]))
             ->assertOk()
             ->assertSee('Provider completion reminders')
@@ -131,7 +131,7 @@ class MonitoringAdminTest extends TestCase
             ->assertSee('View details')
             ->assertSee('Mail transport rejected the message.');
 
-        $this->actingAs($admin)
+        $this->actingAs($owner)
             ->get(route('admin.monitoring.tasks.show', $run))
             ->assertOk()
             ->assertSee('Checked 4 jobs. 3 eligible reminders: 1 sent, 1 skipped, 1 failed.')
@@ -222,6 +222,67 @@ class MonitoringAdminTest extends TestCase
         $page->assertOk();
         $page->assertSee('mark-01');
         $page->assertDontSee('mark-26');
+    }
+
+    public function test_other_admins_cannot_open_scheduler_monitoring(): void
+    {
+        $admin = $this->admin();
+        $run = ScheduledTaskRun::query()->create([
+            'command' => 'supply-jobs:send-completion-reminders',
+            'status' => ScheduledTaskRun::STATUS_SUCCESS,
+            'started_at' => now(),
+            'finished_at' => now(),
+        ]);
+
+        $this->actingAs($admin)->get(route('admin.monitoring.scheduler'))->assertForbidden();
+        $this->actingAs($admin)->get(route('admin.monitoring.tasks.index'))->assertForbidden();
+        $this->actingAs($admin)->get(route('admin.monitoring.tasks.show', $run))->assertForbidden();
+
+        $this->app->forgetInstance(AdminLte::class);
+        $this->actingAs($admin);
+        $sidebar = collect(app(AdminLte::class)->menu('sidebar'));
+        $this->assertFalse($sidebar->contains(fn (array $item) => ($item['text'] ?? '') === 'Monitoring'));
+        $this->assertFalse($sidebar->contains(fn (array $item) => ($item['text'] ?? '') === 'Scheduler Health'));
+        $this->assertFalse($sidebar->contains(fn (array $item) => ($item['text'] ?? '') === 'Cron Job Logs'));
+
+        $this->app->forgetInstance(AdminLte::class);
+        $this->actingAs($this->monitoringOwner());
+        $ownerSidebar = collect(app(AdminLte::class)->menu('sidebar'));
+        $monitoring = $ownerSidebar->first(fn (array $item) => ($item['text'] ?? '') === 'Monitoring');
+        $this->assertIsArray($monitoring);
+        $labels = collect($monitoring['submenu'] ?? [])->pluck('text');
+        $this->assertTrue($labels->contains('Scheduler Health'));
+        $this->assertTrue($labels->contains('Cron Job Logs'));
+    }
+
+    public function test_profile_email_grants_monitoring_access(): void
+    {
+        $admin = $this->admin();
+        UserProfile::query()->create([
+            'user_id' => $admin->id,
+            'first_name' => 'Kesavan',
+            'last_name' => 'Admin',
+            'full_name' => 'Kesavan Admin',
+            'email' => 'kesavan@cgvak.com',
+        ]);
+
+        $this->actingAs($admin->fresh('profile'))
+            ->get(route('admin.monitoring.scheduler'))
+            ->assertOk();
+    }
+
+    private function monitoringOwner(): User
+    {
+        return User::query()->create([
+            'account_type' => 'provider',
+            'username' => 'kesavan_monitor_'.uniqid(),
+            'email' => 'kesavan@cgvak.com',
+            'password' => 'password',
+            'is_admin' => 1,
+            'role' => 'super_admin',
+            'email_verified' => 1,
+            'email_verified_at' => now(),
+        ]);
     }
 
     private function admin(): User

@@ -5,6 +5,7 @@ use App\Http\Middleware\EnforceSupportSessionRestrictions;
 use App\Http\Middleware\JwtMiddleware;
 use App\Http\Middleware\ProviderApiKeyMiddleware;
 use App\Http\Middleware\RequireSubscription;
+use App\Http\Middleware\RestrictMonitoringAccess;
 use App\Http\Middleware\SetJwtAuthenticatedUser;
 use App\Support\ChatLog;
 use Illuminate\Foundation\Application;
@@ -37,6 +38,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'provider.api.key' => ProviderApiKeyMiddleware::class,
             'require.subscription' => RequireSubscription::class,
             'admin.access' => AdminMiddleware::class,
+            'monitoring.owner' => RestrictMonitoringAccess::class,
         ]);
 
         // Run before route-model binding so a prohibited support request is

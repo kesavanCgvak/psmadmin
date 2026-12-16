@@ -8,8 +8,10 @@ use App\Models\EmailLog;
 use App\Models\ScheduledTaskRun;
 use App\Models\SupplyJob;
 use App\Models\SupplyJobCompletionReminder;
+use App\Support\ReminderEvaluationScope;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
+use RuntimeException;
 use Throwable;
 
 class SendSupplyJobCompletionReminders extends Command
@@ -21,14 +23,35 @@ class SendSupplyJobCompletionReminders extends Command
      */
     protected const REMINDER_DAYS = [2, 7, 14, 21, 30];
 
-    protected $signature = 'supply-jobs:send-completion-reminders';
+    protected $signature = 'supply-jobs:send-completion-reminders
+                            {--supply-job= : Limit this run to one supply job. Disabled in production.}
+                            {--as-of= : Evaluate eligibility as of Y-m-d without changing the clock. Requires --supply-job. Disabled in production.}';
 
     protected $description = 'Send reminder emails to providers to complete the job (2, 7, 14, 21, 30 days after unpack date)';
+
+    protected function scheduledCommandLabel(): string
+    {
+        return $this->reminderCommandLabel();
+    }
 
     public function handle(): int
     {
         return $this->recordScheduledExecution(function ($report): int {
-            $today = Carbon::today();
+            try {
+                $scope = ReminderEvaluationScope::fromInput(
+                    $this->option('supply-job'),
+                    $this->option('as-of'),
+                    (string) config('app.env')
+                );
+            } catch (RuntimeException $e) {
+                return $this->refuseReminderScope($report, $e->getMessage());
+            }
+
+            if ($scope->simulated || $scope->supplyJobId !== null) {
+                $this->warn($scope->summaryPrefix().'No database timestamps were changed.');
+            }
+
+            $today = $scope->evaluationDate;
             $checked = 0;
             $eligible = 0;
             $sent = 0;
@@ -46,10 +69,13 @@ class SendSupplyJobCompletionReminders extends Command
                 'failed' => 0,
             ];
 
-            $jobs = SupplyJob::with(['provider.defaultContact.profile', 'rentalJob'])
+            $jobsQuery = SupplyJob::with(['provider.defaultContact.profile', 'rentalJob'])
                 ->where('status', 'accepted')
-                ->whereNotNull('unpacking_date')
-                ->get();
+                ->whereNotNull('unpacking_date');
+            if ($scope->supplyJobId !== null) {
+                $jobsQuery->whereKey($scope->supplyJobId);
+            }
+            $jobs = $jobsQuery->get();
 
             foreach ($jobs as $supplyJob) {
                 $checked++;
@@ -82,7 +108,7 @@ class SendSupplyJobCompletionReminders extends Command
 
                     $beforeLogId = (int) (EmailLog::query()->max('id') ?? 0);
                     try {
-                        $delivered = $this->sendReminder($supplyJob, $days, $unpackDate, $email);
+                        $delivered = $this->sendReminder($supplyJob, $days, $unpackDate, $email, $today);
                     } catch (Throwable $e) {
                         $failed++;
                         $report->addError($e->getMessage());
@@ -126,9 +152,9 @@ class SendSupplyJobCompletionReminders extends Command
                 'not_due' => $notDue,
                 'missing_recipient' => $missingRecipient,
                 'template_disabled' => $notSent,
-            ];
+            ] + $scope->metrics();
             $report->metrics = $metrics;
-            $summary = "Checked {$checked} jobs. {$eligible} eligible reminders: {$sent} sent, {$skipped} skipped, {$failed} failed.";
+            $summary = $scope->summaryPrefix()."Checked {$checked} jobs. {$eligible} eligible reminders: {$sent} sent, {$skipped} skipped, {$failed} failed.";
             $outcome = $this->businessOutcome($sent, $failed);
             $report->summary = $summary;
             $report->outcome = $outcome;
@@ -153,10 +179,43 @@ class SendSupplyJobCompletionReminders extends Command
         return ScheduledTaskRun::STATUS_SUCCESS;
     }
 
-    private function sendReminder(SupplyJob $supplyJob, int $daysAfterUnpack, Carbon $unpackDate, string $email): bool
+    private function reminderCommandLabel(): string
+    {
+        $label = $this->getName();
+        $supplyJob = trim((string) $this->option('supply-job'));
+        $asOf = trim((string) $this->option('as-of'));
+        if ($supplyJob !== '') {
+            $label .= ' --supply-job='.$supplyJob;
+        }
+        if ($asOf !== '') {
+            $label .= ' --as-of='.$asOf;
+        }
+
+        return $label;
+    }
+
+    private function refuseReminderScope($report, string $message): int
+    {
+        $report->metrics = [
+            'records_checked' => 0,
+            'eligible' => 0,
+            'sent' => 0,
+            'skipped' => 0,
+            'failed' => 0,
+            'simulated_eligibility' => false,
+        ];
+        $report->summary = $message;
+        $report->outcome = ScheduledTaskRun::STATUS_FAILED;
+        $report->addError($message);
+        $this->error($message);
+
+        return self::FAILURE;
+    }
+
+    private function sendReminder(SupplyJob $supplyJob, int $daysAfterUnpack, Carbon $unpackDate, string $email, Carbon $evaluationDate): bool
     {
         $rentalJob = $supplyJob->rentalJob;
-        $daysSinceUnpack = $unpackDate->diffInDays(Carbon::today());
+        $daysSinceUnpack = $unpackDate->diffInDays($evaluationDate);
         $labels = [
             2 => 'first',
             7 => 'second',

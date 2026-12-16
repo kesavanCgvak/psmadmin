@@ -15,6 +15,8 @@ use App\Models\Equipment;
 use App\Observers\EquipmentObserver;
 use App\Policies\ChatConversationPolicy;
 use App\Policies\ChatMessagePolicy;
+use App\Support\MonitoringAccess;
+use App\Models\User;
 use App\Services\TextMagicService;
 use App\Services\TwilioService;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -96,6 +98,13 @@ class AppServiceProvider extends ServiceProvider
 
         Gate::policy(ChatConversation::class, ChatConversationPolicy::class);
         Gate::policy(ChatMessage::class, ChatMessagePolicy::class);
+        Gate::define('view-scheduler-monitoring', function (?User $user): bool {
+            if ($user) {
+                $user->loadMissing('profile');
+            }
+
+            return MonitoringAccess::allows($user);
+        });
 
         Event::listen(MessageSending::class, LogEmailSending::class);
         Event::listen(MessageSent::class, LogEmailSent::class);

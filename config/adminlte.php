@@ -498,6 +498,7 @@ return [
         [
             'text' => 'Monitoring',
             'icon' => 'fas fa-fw fa-heartbeat',
+            'can' => 'view-scheduler-monitoring',
             'submenu' => [
                 [
                     'text' => 'Scheduler Health',
