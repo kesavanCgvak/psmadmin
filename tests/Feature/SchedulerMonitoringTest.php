@@ -227,6 +227,7 @@ class SchedulerMonitoringTest extends TestCase
         $this->assertSame(ScheduledTaskRun::STATUS_PARTIAL, $run->status);
         $this->assertSame(4, $run->metrics['records_checked']);
         $this->assertSame(1, $run->metrics['sent']);
+        $this->assertSame('completion-reminders', $run->metrics['job_key']);
         $this->assertArrayNotHasKey('_outcome', $run->metrics);
         $this->assertStringContainsString('1 sent', (string) $run->summary);
         $this->assertStringContainsString('Mail transport rejected', (string) $run->error_message);
@@ -263,6 +264,7 @@ class SchedulerMonitoringTest extends TestCase
         $this->assertSame(1, $run->metrics['jobs_processed']);
         $this->assertSame(1, $run->metrics['jobs_failed']);
         $this->assertSame('default', $run->metrics['queue']);
+        $this->assertSame('queue-worker', $run->metrics['job_key']);
         $this->assertArrayHasKey('pending_jobs_remaining', $run->metrics);
         $this->assertArrayHasKey('duration_ms', $run->metrics);
         $this->assertStringContainsString('Processed 1 jobs successfully', (string) $run->summary);

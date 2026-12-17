@@ -134,9 +134,99 @@ class MonitoringAdminTest extends TestCase
         $this->actingAs($owner)
             ->get(route('admin.monitoring.tasks.show', $run))
             ->assertOk()
+            ->assertSee('completion-reminders')
+            ->assertSee('Ask the provider to complete a supply job')
             ->assertSee('Checked 4 jobs. 3 eligible reminders: 1 sent, 1 skipped, 1 failed.')
             ->assertSee('Successfully sent')
             ->assertSee('Mail transport rejected the message.');
+    }
+
+    public function test_scheduler_health_lists_every_registered_task_during_a_web_request(): void
+    {
+        $page = $this->actingAs($this->monitoringOwner())->get(route('admin.monitoring.scheduler'));
+
+        $page->assertOk();
+        $page->assertDontSee('No scheduled commands are registered.');
+        foreach ([
+            'Provider completion reminders' => 'completion-reminders',
+            'Renter rating reminders' => 'renter-rating-reminders',
+            'Stale email log cleanup' => 'stale-email-cleanup',
+            'Trial incentive reconciliation' => 'trial-incentives',
+            'Eligible supplier SMS' => 'supplier-sms-notifications',
+            'Database queue worker' => 'queue-worker',
+        ] as $name => $key) {
+            $page->assertSee($name);
+            $page->assertSee($key);
+        }
+        $page->assertSee('Daily at 00:00 UTC');
+        $page->assertSee('Daily at 00:15 UTC');
+        $page->assertSee('Hourly');
+        $page->assertSee('Every minute');
+        $page->assertSee('0 0 * * *');
+        $page->assertSee('15 0 * * *');
+        $page->assertSee('* * * * *');
+    }
+
+    public function test_historical_runs_resolve_names_and_unknown_commands_stay_literal(): void
+    {
+        $owner = $this->monitoringOwner();
+        $historical = [
+            'supply-jobs:send-completion-reminders' => 'completion-reminders',
+            'supply-jobs:send-renter-rating-reminders' => 'renter-rating-reminders',
+            'email-logs:mark-stale-failed --minutes=60' => 'stale-email-cleanup',
+            'subscriptions:evaluate-trial-incentives' => 'trial-incentives',
+            'sms:send-eligible-supplier-notifications' => 'supplier-sms-notifications',
+            'queue:work --queue=default --stop-when-empty --tries=3 --max-time=50' => 'queue-worker',
+        ];
+        foreach ($historical as $command => $key) {
+            ScheduledTaskRun::query()->create([
+                'command' => $command,
+                'status' => ScheduledTaskRun::STATUS_SUCCESS,
+                'started_at' => now(),
+                'finished_at' => now(),
+                'summary' => 'Stored summary for '.$key,
+            ]);
+        }
+        $unknown = ScheduledTaskRun::query()->create([
+            'command' => 'custom:not-a-job',
+            'status' => ScheduledTaskRun::STATUS_SUCCESS,
+            'started_at' => now(),
+            'finished_at' => now(),
+            'summary' => 'Unknown command summary',
+            'metrics' => ['records_checked' => 1, 'sent' => 1],
+        ]);
+        $queue = ScheduledTaskRun::query()->create([
+            'command' => 'queue:work --queue=default --stop-when-empty --tries=3 --max-time=50',
+            'status' => ScheduledTaskRun::STATUS_SUCCESS,
+            'started_at' => now(),
+            'finished_at' => now(),
+            'summary' => 'Queue default. Processed 2 jobs successfully, 0 failed. Pending jobs remaining: 0.',
+            'metrics' => [
+                'jobs_processed' => 2,
+                'jobs_failed' => 0,
+                'pending_jobs_remaining' => 0,
+                'queue' => 'default',
+            ],
+        ]);
+
+        $page = $this->actingAs($owner)->get(route('admin.monitoring.tasks.index'));
+        $page->assertOk();
+        foreach ($historical as $key) {
+            $page->assertSee($key);
+            $page->assertSee('Stored summary for '.$key);
+        }
+
+        $unknownPage = $this->actingAs($owner)->get(route('admin.monitoring.tasks.show', $unknown));
+        $unknownPage->assertOk();
+        $unknownPage->assertSee('custom:not-a-job');
+        $unknownPage->assertDontSee('completion-reminders');
+        $unknownPage->assertDontSee('Job identifier');
+
+        $queuePage = $this->actingAs($owner)->get(route('admin.monitoring.tasks.show', $queue));
+        $queuePage->assertOk();
+        $queuePage->assertSee('queue-worker');
+        $queuePage->assertSee('Queue default. Processed 2 jobs successfully, 0 failed. Pending jobs remaining: 0.');
+        $this->assertNull($queue->executionCounts()['eligible']);
     }
 
     public function test_hubspot_log_filters_by_user_status_and_paginates(): void

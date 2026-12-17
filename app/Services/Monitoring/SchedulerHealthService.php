@@ -89,6 +89,8 @@ class SchedulerHealthService
      */
     public function monitoredTasks(): array
     {
+        $this->ensureConsoleScheduleLoaded();
+
         $commands = [];
         foreach (app(Schedule::class)->events() as $event) {
             if ($event instanceof CallbackEvent) {
@@ -96,11 +98,20 @@ class SchedulerHealthService
             }
 
             $command = ScheduledCommandName::fromEvent($event);
-            $cadence = $this->cadence((string) $event->expression);
+            $expression = (string) $event->expression;
+            $cadence = $this->cadence($expression);
+            $job = ScheduledTaskCatalog::resolve($command);
             $commands[$command] = [
                 'command' => $command,
-                'name' => ScheduledTaskCatalog::name($command),
-                'expression' => (string) $event->expression,
+                'key' => $job['key'],
+                'name' => $job['name'],
+                'summary' => $job['summary'],
+                'purpose' => $job['purpose'],
+                'action' => $job['action'],
+                'conditions' => $job['conditions'],
+                'impact' => $job['impact'],
+                'expression' => $expression,
+                'schedule_label' => ScheduledTaskCatalog::scheduleLabel($expression),
                 'cadence' => $cadence,
             ];
         }
@@ -288,6 +299,19 @@ class SchedulerHealthService
             ->where('status', HubSpotSyncLog::STATUS_FAILED)
             ->where('created_at', '>=', $since)
             ->count();
+    }
+
+    /**
+     * HTTP requests do not boot the console kernel, so the shared schedule
+     * is empty until the console routes are loaded. This only reads the
+     * schedule. It does not run due tasks.
+     */
+    private function ensureConsoleScheduleLoaded(): void
+    {
+        $kernel = app(\Illuminate\Contracts\Console\Kernel::class);
+        if (method_exists($kernel, 'bootstrap')) {
+            $kernel->bootstrap();
+        }
     }
 
     private function cadence(string $expression): string

@@ -28,8 +28,8 @@
                                 <label for="command">Task</label>
                                 <select name="command" id="command" class="form-control">
                                     <option value="">All</option>
-                                    @foreach($commands as $command)
-                                        <option value="{{ $command }}" {{ request('command') === $command ? 'selected' : '' }}>{{ $command }}</option>
+                                    @foreach($commandOptions as $option)
+                                        <option value="{{ $option['value'] }}" {{ request('command') === $option['value'] ? 'selected' : '' }}>{{ $option['label'] }}</option>
                                     @endforeach
                                 </select>
                             </div>
@@ -77,7 +77,8 @@
                             <th>Status</th>
                             <th>Summary</th>
                             <th>Processed</th>
-                            <th>Successful</th>
+                            <th>Eligible</th>
+                            <th>Sent / completed</th>
                             <th>Skipped</th>
                             <th>Failed</th>
                             <th></th>
@@ -86,17 +87,25 @@
                     <tbody>
                         @forelse($runs as $run)
                             @php
+                                $job = \App\Support\ScheduledTaskCatalog::resolve($run->command, is_array($run->metrics) ? $run->metrics : null);
                                 $counts = $run->executionCounts();
                                 $detailRows = \App\Support\ScheduledTaskMetrics::detailRows($run->command, $run->metrics);
                                 $metricErrors = \App\Support\ScheduledTaskMetrics::errors($run->metrics);
                             @endphp
                             <tr>
-                                <td>{{ \App\Support\ScheduledTaskCatalog::name($run->command) }}</td>
+                                <td>
+                                    {{ $job['name'] }}
+                                    @if($job['key'])
+                                        <div class="text-muted small">{{ $job['key'] }}</div>
+                                    @endif
+                                    <div class="text-muted small"><code>{{ $run->command }}</code></div>
+                                </td>
                                 <td class="text-nowrap">{{ $run->started_at?->timezone(config('app.timezone'))->format($datetimeFormat) ?: '—' }}</td>
                                 <td class="text-nowrap">{{ $run->durationLabel() }}</td>
                                 <td>@include('admin.partials.status-badge', ['label' => $run->statusLabel(), 'tone' => $run->statusTone()])</td>
                                 <td class="cron-summary">{{ $run->summary ?: 'No execution summary was recorded.' }}</td>
                                 <td class="cron-counts">{{ $counts['processed'] === null ? '—' : number_format($counts['processed']) }}</td>
+                                <td class="cron-counts">{{ $counts['eligible'] === null ? '—' : number_format($counts['eligible']) }}</td>
                                 <td class="cron-counts">{{ $counts['successful'] === null ? '—' : number_format($counts['successful']) }}</td>
                                 <td class="cron-counts">{{ $counts['skipped'] === null ? '—' : number_format($counts['skipped']) }}</td>
                                 <td class="cron-counts">{{ $counts['failed'] === null ? '—' : number_format($counts['failed']) }}</td>
@@ -105,9 +114,10 @@
                                 </td>
                             </tr>
                             <tr>
-                                <td colspan="10" class="p-0 border-0">
+                                <td colspan="11" class="p-0 border-0">
                                     <div class="collapse" id="run-details-{{ $run->id }}">
                                         <div class="p-3 bg-light border-bottom">
+                                            @include('admin.monitoring.partials.job-description', ['job' => $job])
                                             <p class="mb-2"><strong>Command:</strong> <code>{{ $run->command }}</code></p>
                                             <p class="mb-2"><strong>Finished:</strong> {{ $run->finished_at?->timezone(config('app.timezone'))->format($datetimeFormat) ?: '—' }}</p>
                                             <p class="mb-2"><strong>Summary:</strong> {{ $run->summary ?: 'No execution summary was recorded.' }}</p>
@@ -145,7 +155,7 @@
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="10" class="text-center text-muted py-4">No scheduled task runs found.</td>
+                                <td colspan="11" class="text-center text-muted py-4">No scheduled task runs found.</td>
                             </tr>
                         @endforelse
                     </tbody>

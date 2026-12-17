@@ -84,20 +84,28 @@
             <table class="table table-striped table-hover mb-0">
                 <thead>
                     <tr>
-                        <th>Task</th>
+                        <th>Job</th>
+                        <th>What it does</th>
                         <th>Command</th>
-                        <th>Cadence</th>
+                        <th>Schedule</th>
                         <th>Last run</th>
                         <th>Last success</th>
-                        <th>State</th>
+                        <th>Status</th>
+                        <th></th>
                     </tr>
                 </thead>
                 <tbody>
                     @forelse($snapshot['tasks'] as $task)
                         <tr>
-                            <td>{{ $task['name'] }}</td>
+                            <td>
+                                {{ $task['name'] }}
+                                @if(! empty($task['key']))
+                                    <div class="text-muted small">{{ $task['key'] }}</div>
+                                @endif
+                            </td>
+                            <td>{{ $task['summary'] }}</td>
                             <td><code>{{ $task['command'] }}</code></td>
-                            <td>{{ str_replace('_', ' ', $task['cadence']) }}</td>
+                            <td class="text-nowrap">{{ $task['schedule_label'] }}</td>
                             <td>{{ $task['last_run_at'] ? $task['last_run_at']->timezone(config('app.timezone'))->format($datetimeFormat) : 'No history' }}</td>
                             <td>{{ $task['last_success_at'] ? $task['last_success_at']->timezone(config('app.timezone'))->format($datetimeFormat) : '—' }}</td>
                             <td>
@@ -109,10 +117,24 @@
                                     @include('admin.partials.status-badge', ['label' => 'On schedule', 'tone' => 'success'])
                                 @endif
                             </td>
+                            <td class="text-nowrap">
+                                <button type="button" class="btn btn-default btn-sm" data-toggle="collapse" data-target="#task-details-{{ $loop->index }}" aria-expanded="false">Details</button>
+                            </td>
+                        </tr>
+                        <tr>
+                            <td colspan="8" class="p-0 border-0">
+                                <div class="collapse" id="task-details-{{ $loop->index }}">
+                                    <div class="p-3 bg-light border-bottom">
+                                        @include('admin.monitoring.partials.job-description', ['job' => $task])
+                                        <p class="mb-2"><strong>Cron expression:</strong> <code>{{ $task['expression'] }}</code></p>
+                                        <a href="{{ route('admin.monitoring.tasks.index', ['command' => $task['command']]) }}" class="btn btn-default btn-sm">View log</a>
+                                    </div>
+                                </div>
+                            </td>
                         </tr>
                     @empty
                         <tr>
-                            <td colspan="6" class="text-center text-muted py-4">No scheduled commands are registered.</td>
+                            <td colspan="8" class="text-center text-muted py-4">No scheduled commands are registered.</td>
                         </tr>
                     @endforelse
                 </tbody>
@@ -136,7 +158,7 @@
                     <tbody>
                         @foreach($snapshot['stale_runs'] as $run)
                             <tr>
-                                <td><a href="{{ route('admin.monitoring.tasks.show', $run) }}"><code>{{ $run->command }}</code></a></td>
+                                <td><a href="{{ route('admin.monitoring.tasks.show', $run) }}">{{ \App\Support\ScheduledTaskCatalog::name($run->command) }}</a></td>
                                 <td>{{ $run->started_at?->timezone(config('app.timezone'))->format($datetimeFormat) }}</td>
                             </tr>
                         @endforeach

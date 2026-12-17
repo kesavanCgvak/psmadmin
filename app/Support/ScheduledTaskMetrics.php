@@ -6,15 +6,17 @@ class ScheduledTaskMetrics
 {
     /**
      * @param  array<string, mixed>|null  $metrics
-     * @return array{processed: ?int, successful: ?int, skipped: ?int, failed: ?int}
+     * @return array{processed: ?int, successful: ?int, skipped: ?int, failed: ?int, eligible: ?int}
      */
     public static function counts(string $command, ?array $metrics): array
     {
         $metrics = self::publicMetrics($metrics);
-        $empty = ['processed' => null, 'successful' => null, 'skipped' => null, 'failed' => null];
+        $empty = ['processed' => null, 'successful' => null, 'skipped' => null, 'failed' => null, 'eligible' => null];
         if ($metrics === []) {
             return $empty;
         }
+
+        $eligible = self::eligible($metrics);
 
         if (str_starts_with($command, 'queue:work')) {
             $hasJobs = array_key_exists('jobs_processed', $metrics) || array_key_exists('jobs_failed', $metrics);
@@ -24,6 +26,7 @@ class ScheduledTaskMetrics
                 'successful' => array_key_exists('jobs_processed', $metrics) ? (int) $metrics['jobs_processed'] : null,
                 'skipped' => null,
                 'failed' => array_key_exists('jobs_failed', $metrics) ? (int) $metrics['jobs_failed'] : null,
+                'eligible' => $eligible,
             ];
         }
 
@@ -33,6 +36,7 @@ class ScheduledTaskMetrics
                 'successful' => self::intOrNull($metrics, 'records_marked_failed'),
                 'skipped' => self::intOrNull($metrics, 'records_skipped'),
                 'failed' => self::intOrNull($metrics, 'records_failed'),
+                'eligible' => $eligible,
             ];
         }
 
@@ -42,6 +46,7 @@ class ScheduledTaskMetrics
                 'successful' => self::intOrNull($metrics, 'incentives_granted'),
                 'skipped' => self::intOrNull($metrics, 'subscriptions_skipped'),
                 'failed' => self::intOrNull($metrics, 'evaluations_failed'),
+                'eligible' => $eligible,
             ];
         }
 
@@ -51,6 +56,7 @@ class ScheduledTaskMetrics
                 'successful' => self::smsSuccessful($metrics),
                 'skipped' => self::intOrNull($metrics, 'suppliers_skipped'),
                 'failed' => self::intOrNull($metrics, 'sms_failed'),
+                'eligible' => $eligible,
             ];
         }
 
@@ -59,6 +65,7 @@ class ScheduledTaskMetrics
             'successful' => self::intOrNull($metrics, 'sent'),
             'skipped' => self::intOrNull($metrics, 'skipped'),
             'failed' => self::intOrNull($metrics, 'failed'),
+            'eligible' => $eligible,
         ];
     }
 
@@ -71,7 +78,7 @@ class ScheduledTaskMetrics
         unset($command);
         $rows = [];
         foreach (self::publicMetrics($metrics) as $key => $value) {
-            if ($key === 'errors') {
+            if ($key === 'errors' || $key === 'job_key') {
                 continue;
             }
             $rows[] = [
@@ -114,6 +121,25 @@ class ScheduledTaskMetrics
         unset($metrics['_outcome']);
 
         return $metrics;
+    }
+
+    /**
+     * Eligible is shown only when the execution stored that measurement.
+     * The queue worker does not record an eligible count.
+     *
+     * @param  array<string, mixed>  $metrics
+     */
+    private static function eligible(array $metrics): ?int
+    {
+        if (array_key_exists('eligible', $metrics)) {
+            return self::intOrNull($metrics, 'eligible');
+        }
+
+        if (array_key_exists('eligible_suppliers', $metrics)) {
+            return self::intOrNull($metrics, 'eligible_suppliers');
+        }
+
+        return null;
     }
 
     /**

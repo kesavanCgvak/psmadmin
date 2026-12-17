@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Company;
+use App\Models\CompanyReferral;
 use App\Models\Equipment;
 use App\Models\Product;
 use App\Models\PsmProductSubmission;
@@ -60,6 +61,8 @@ class AdminDashboardService
     ];
 
     private const STUCK_AFTER_MINUTES = 120;
+
+    private const REFERRAL_HISTORY_PER_PAGE = 15;
 
     public function normalizeRange(string $range): string
     {
@@ -1161,5 +1164,365 @@ class AdminDashboardService
         $previousEnd = $start->copy()->subSecond();
 
         return [$previousEnd->copy()->subSeconds($seconds), $previousEnd];
+    }
+
+    /**
+     * Referral analytics for the admin dashboard.
+     *
+     * Counts use company_referrals only. A row is created when a company registers
+     * with a referral code or a selected referring company. Sharing a link does not
+     * create a row, and referred_company_id is unique, so each referred company is
+     * counted once. There is no stored invitation or pending state.
+     *
+     * Search, status, and referrer company filter the history table only.
+     * Summary cards, top referrers, and the chart follow the date range.
+     *
+     * @param  array{q?: mixed, status?: mixed, company?: mixed, page?: mixed}  $filters
+     */
+    public function referralAnalytics(string $range, array $filters = []): array
+    {
+        $range = $this->normalizeRange($range);
+        [$start, $end] = $this->window($range);
+        [$previousStart, $previousEnd] = $this->comparisonWindow($start, $end);
+        $filters = $this->referralFilters($filters);
+
+        $total = $this->referralPeriodQuery($start, $end)->count();
+        $successful = $this->referralPeriodQuery($start, $end)
+            ->where('status', CompanyReferral::STATUS_REGISTERED)
+            ->count();
+        $referrers = (int) $this->referralPeriodQuery($start, $end)
+            ->distinct()
+            ->count('referrer_company_id');
+
+        $previousTotal = $this->referralPeriodQuery($previousStart, $previousEnd)->count();
+        $previousSuccessful = $this->referralPeriodQuery($previousStart, $previousEnd)
+            ->where('status', CompanyReferral::STATUS_REGISTERED)
+            ->count();
+        $previousReferrers = (int) $this->referralPeriodQuery($previousStart, $previousEnd)
+            ->distinct()
+            ->count('referrer_company_id');
+
+        $history = $this->referralPeriodQuery($start, $end)
+            ->with([
+                'referrerCompany',
+                'referrerUser.profile',
+                'referredCompany.defaultContact.profile',
+            ])
+            ->orderByDesc('created_at')
+            ->orderByDesc('id');
+
+        if ($filters['status'] !== '') {
+            $history->where('status', $filters['status']);
+        }
+        if ($filters['company'] !== null) {
+            $history->where('referrer_company_id', $filters['company']);
+        }
+        if ($filters['q'] !== '') {
+            $this->applyReferralSearch($history, $filters['q']);
+        }
+
+        $history = $history
+            ->paginate(self::REFERRAL_HISTORY_PER_PAGE, ['*'], 'referral_page', $filters['page'])
+            ->withQueryString()
+            ->through(fn (CompanyReferral $referral) => $this->presentReferral($referral));
+
+        [$bucketSql, $buckets] = $this->buckets($start, $end);
+
+        return [
+            'scope' => self::RANGES[$range],
+            'filters' => [
+                'q' => $filters['q'],
+                'status' => $filters['status'],
+                'company' => $filters['company'],
+            ],
+            'statuses' => [
+                CompanyReferral::STATUS_REGISTERED => 'Registered',
+                CompanyReferral::STATUS_CANCELLED => 'Cancelled',
+            ],
+            'companies' => $this->referrerCompanyOptions($filters['company']),
+            'tracks_pending' => false,
+            'history_filtered' => $filters['q'] !== '' || $filters['status'] !== '' || $filters['company'] !== null,
+            'kpis' => [
+                'total' => $total,
+                'successful' => $successful,
+                'referrers' => $referrers,
+                'conversion' => $total > 0 ? round(($successful / $total) * 100, 1) : null,
+                'total_trend' => $this->trend($total, $previousTotal),
+                'successful_trend' => $this->trend($successful, $previousSuccessful),
+                'referrers_trend' => $this->trend($referrers, $previousReferrers),
+            ],
+            'history' => $history,
+            'top' => $this->topReferrers($start, $end),
+            'chart' => $this->referralSeries($bucketSql, $buckets, $start, $end),
+        ];
+    }
+
+    private function referralPeriodQuery(Carbon $start, Carbon $end)
+    {
+        return CompanyReferral::query()->whereBetween('created_at', [$start, $end]);
+    }
+
+    /**
+     * @param  array{q?: mixed, status?: mixed, company?: mixed, page?: mixed}  $filters
+     * @return array{q: string, status: string, company: ?int, page: int}
+     */
+    private function referralFilters(array $filters): array
+    {
+        $search = $filters['q'] ?? '';
+        if (! is_string($search)) {
+            $search = '';
+        }
+        $search = trim(preg_replace('/\s+/', ' ', $search) ?? '');
+        if (mb_strlen($search) > 255) {
+            $search = mb_substr($search, 0, 255);
+        }
+
+        $status = $filters['status'] ?? '';
+        if (! is_string($status) || ! in_array($status, [
+            CompanyReferral::STATUS_REGISTERED,
+            CompanyReferral::STATUS_CANCELLED,
+        ], true)) {
+            $status = '';
+        }
+
+        $company = $filters['company'] ?? null;
+        $companyId = is_numeric($company) ? (int) $company : null;
+        if ($companyId === null || $companyId < 1 || ! Company::query()->whereKey($companyId)->exists()) {
+            $companyId = null;
+        }
+
+        $page = $filters['page'] ?? 1;
+        $page = is_numeric($page) ? (int) $page : 1;
+
+        return [
+            'q' => $search,
+            'status' => $status,
+            'company' => $companyId,
+            'page' => min(10000, max(1, $page)),
+        ];
+    }
+
+    private function applyReferralSearch($query, string $search): void
+    {
+        $like = '%'.addcslashes(mb_strtolower($search), '%_\\').'%';
+        $nameMatch = function ($profile) use ($like) {
+            $profile->whereRaw('LOWER(COALESCE(first_name, \'\')) LIKE ?', [$like])
+                ->orWhereRaw('LOWER(COALESCE(last_name, \'\')) LIKE ?', [$like])
+                ->orWhereRaw('LOWER(COALESCE(full_name, \'\')) LIKE ?', [$like])
+                ->orWhereRaw('LOWER(COALESCE(email, \'\')) LIKE ?', [$like]);
+        };
+
+        $query->where(function ($query) use ($like, $nameMatch) {
+            $query->whereHas('referrerCompany', function ($company) use ($like) {
+                $company->whereRaw('LOWER(name) LIKE ?', [$like]);
+            })->orWhereHas('referrerUser', function ($user) use ($like) {
+                $user->whereRaw('LOWER(COALESCE(username, \'\')) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(COALESCE(email, \'\')) LIKE ?', [$like]);
+            })->orWhereHas('referrerUser.profile', $nameMatch)
+                ->orWhereHas('referredCompany', function ($company) use ($like) {
+                    $company->whereRaw('LOWER(name) LIKE ?', [$like]);
+                })->orWhereHas('referredCompany.defaultContact', function ($user) use ($like) {
+                    $user->whereRaw('LOWER(COALESCE(username, \'\')) LIKE ?', [$like])
+                        ->orWhereRaw('LOWER(COALESCE(email, \'\')) LIKE ?', [$like]);
+                })->orWhereHas('referredCompany.defaultContact.profile', $nameMatch);
+        });
+    }
+
+    /**
+     * Companies that have at least one referral record.
+     * Not limited to the dashboard date range, so the filter stays usable
+     * when the selected period has no referrals.
+     *
+     * @return array<int, array{id: int, name: string}>
+     */
+    private function referrerCompanyOptions(?int $selectedId): array
+    {
+        $options = DB::table('company_referrals')
+            ->join('companies', 'companies.id', '=', 'company_referrals.referrer_company_id')
+            ->select('companies.id', 'companies.name')
+            ->distinct()
+            ->orderBy('companies.name')
+            ->get()
+            ->map(fn ($row) => ['id' => (int) $row->id, 'name' => (string) $row->name])
+            ->all();
+
+        if ($selectedId !== null && ! collect($options)->contains(fn (array $row) => $row['id'] === $selectedId)) {
+            $company = Company::query()->find($selectedId);
+            if ($company) {
+                $options[] = ['id' => (int) $company->id, 'name' => (string) $company->name];
+                usort($options, fn (array $a, array $b) => strcasecmp($a['name'], $b['name']));
+            }
+        }
+
+        return $options;
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    private function topReferrers(Carbon $start, Carbon $end): array
+    {
+        $rows = DB::table('company_referrals')
+            ->whereBetween('created_at', [$start, $end])
+            ->select('referrer_company_id')
+            ->selectRaw('COUNT(*) as total')
+            ->selectRaw('SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as successful', [CompanyReferral::STATUS_REGISTERED])
+            ->groupBy('referrer_company_id')
+            ->orderByDesc('total')
+            ->orderByDesc('successful')
+            ->orderBy('referrer_company_id')
+            ->limit(5)
+            ->get();
+
+        if ($rows->isEmpty()) {
+            return [];
+        }
+
+        $companyIds = $rows->pluck('referrer_company_id')->map(fn ($id) => (int) $id)->all();
+        $companies = Company::query()
+            ->with('defaultContact.profile')
+            ->whereIn('id', $companyIds)
+            ->get()
+            ->keyBy('id');
+
+        $primaryUserId = [];
+        $userCounts = DB::table('company_referrals')
+            ->whereBetween('created_at', [$start, $end])
+            ->whereIn('referrer_company_id', $companyIds)
+            ->whereNotNull('referrer_user_id')
+            ->select('referrer_company_id', 'referrer_user_id')
+            ->selectRaw('COUNT(*) as total')
+            ->groupBy('referrer_company_id', 'referrer_user_id')
+            ->orderByDesc('total')
+            ->orderByDesc('referrer_user_id')
+            ->get();
+
+        foreach ($userCounts as $row) {
+            $companyId = (int) $row->referrer_company_id;
+            if (! array_key_exists($companyId, $primaryUserId)) {
+                $primaryUserId[$companyId] = (int) $row->referrer_user_id;
+            }
+        }
+
+        $users = User::query()
+            ->with('profile')
+            ->whereIn('id', array_values($primaryUserId))
+            ->get()
+            ->keyBy('id');
+
+        return $rows->map(function ($row) use ($companies, $primaryUserId, $users) {
+            $companyId = (int) $row->referrer_company_id;
+            $company = $companies->get($companyId);
+            $user = $users->get($primaryUserId[$companyId] ?? 0);
+            if (! $user && $company?->defaultContact) {
+                $user = $company->defaultContact;
+            }
+
+            $total = (int) $row->total;
+            $successful = (int) $row->successful;
+
+            return [
+                'referrer_name' => $this->personName($user),
+                'referrer_url' => $user ? route('admin.users.show', $user) : null,
+                'company_name' => $company?->name,
+                'company_url' => $company ? route('admin.companies.show', $company) : null,
+                'total' => $total,
+                'successful' => $successful,
+                'conversion' => $total > 0 ? round(($successful / $total) * 100, 1) : null,
+            ];
+        })->all();
+    }
+
+    /**
+     * @param  array<string, array{label: string}>  $buckets
+     * @return array{labels: array<int, string>, created: array<int, int>, successful: array<int, int>, empty: bool}
+     */
+    private function referralSeries(string $bucketSql, array $buckets, Carbon $start, Carbon $end): array
+    {
+        $rows = DB::table('company_referrals')
+            ->whereBetween('created_at', [$start, $end])
+            ->selectRaw($bucketSql.' as bucket')
+            ->selectRaw('COUNT(*) as total')
+            ->selectRaw('SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as successful', [CompanyReferral::STATUS_REGISTERED])
+            ->groupByRaw($bucketSql)
+            ->get();
+
+        $created = array_fill_keys(array_keys($buckets), 0);
+        $successful = array_fill_keys(array_keys($buckets), 0);
+        foreach ($rows as $row) {
+            $bucket = $this->normalizeBucket($row->bucket, $buckets);
+            if ($bucket === null) {
+                continue;
+            }
+            $created[$bucket] = (int) $row->total;
+            $successful[$bucket] = (int) $row->successful;
+        }
+
+        return [
+            'labels' => $this->bucketLabels($buckets),
+            'created' => array_values($created),
+            'successful' => array_values($successful),
+            'empty' => array_sum($created) === 0,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function presentReferral(CompanyReferral $referral): array
+    {
+        $referrerUser = $referral->referrerUser;
+        $referrerCompany = $referral->referrerCompany;
+        $referredCompany = $referral->referredCompany;
+        $referredUser = $referredCompany?->defaultContact;
+        $status = (string) $referral->status;
+
+        return [
+            'id' => (int) $referral->id,
+            'referrer_name' => $this->personName($referrerUser),
+            'referrer_url' => $referrerUser ? route('admin.users.show', $referrerUser) : null,
+            'referrer_company' => $referrerCompany?->name,
+            'referrer_company_url' => $referrerCompany ? route('admin.companies.show', $referrerCompany) : null,
+            'referred_name' => $this->personName($referredUser),
+            'referred_url' => $referredUser ? route('admin.users.show', $referredUser) : null,
+            'referred_email' => $this->personEmail($referredUser),
+            'referred_company' => $referredCompany?->name,
+            'referred_company_url' => $referredCompany ? route('admin.companies.show', $referredCompany) : null,
+            'referral_date' => $referral->created_at?->timezone('UTC')->format('M j, Y') ?? 'Not recorded',
+            'registration_date' => $referredCompany?->created_at?->timezone('UTC')->format('M j, Y') ?? 'Not recorded',
+            'status' => $status,
+            'status_label' => $referral->statusLabel(),
+            'status_tone' => in_array($status, [
+                CompanyReferral::STATUS_REGISTERED,
+                CompanyReferral::STATUS_CANCELLED,
+            ], true) ? $status : 'other',
+        ];
+    }
+
+    private function personName(?User $user): ?string
+    {
+        if (! $user) {
+            return null;
+        }
+
+        $name = trim((string) ($user->profile?->full_name ?? ''));
+        if ($name !== '') {
+            return $name;
+        }
+
+        $username = trim((string) $user->username);
+
+        return $username !== '' ? $username : null;
+    }
+
+    private function personEmail(?User $user): ?string
+    {
+        if (! $user) {
+            return null;
+        }
+
+        $email = trim((string) ($user->profile?->email ?: $user->email ?: ''));
+
+        return $email !== '' ? $email : null;
     }
 }

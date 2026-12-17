@@ -3,6 +3,7 @@
 namespace App\Services\Monitoring;
 
 use App\Models\ScheduledTaskRun;
+use App\Support\ScheduledTaskCatalog;
 use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\WorkerStopping;
@@ -95,13 +96,13 @@ class QueueWorkerRunMetrics
             }
 
             $run->update([
-                'metrics' => [
+                'metrics' => ScheduledTaskCatalog::stamp([
                     'jobs_processed' => self::$processed,
                     'jobs_failed' => self::$failed,
                     'pending_jobs_remaining' => $pending,
                     'queue' => $queue,
                     '_outcome' => $outcome,
-                ],
+                ], (string) $run->command),
                 'summary' => self::summary(self::$processed, self::$failed, $pending, $queue),
             ]);
         } catch (Throwable $e) {

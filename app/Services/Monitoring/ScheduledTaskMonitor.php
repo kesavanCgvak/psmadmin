@@ -5,6 +5,7 @@ namespace App\Services\Monitoring;
 use App\Models\ScheduledTaskRun;
 use App\Services\HubSpotService;
 use App\Support\ScheduledCommandName;
+use App\Support\ScheduledTaskCatalog;
 use Illuminate\Console\Events\ScheduledTaskFailed;
 use Illuminate\Console\Events\ScheduledTaskFinished;
 use Illuminate\Console\Events\ScheduledTaskSkipped;
@@ -263,7 +264,7 @@ class ScheduledTaskMonitor
         }
 
         if ($metrics !== null) {
-            $attributes['metrics'] = $metrics;
+            $attributes['metrics'] = ScheduledTaskCatalog::stamp($metrics, (string) ($attributes['command'] ?? ''));
         }
         if ($summary !== null && Schema::hasColumn('scheduled_task_runs', 'summary')) {
             $attributes['summary'] = $summary;

@@ -16,12 +16,13 @@
             <h3 class="card-title">{{ $taskName }}</h3>
         </div>
         <div class="card-body">
+            @include('admin.monitoring.partials.job-description', ['job' => $job])
             <dl class="row mb-0">
                 <dt class="col-sm-3">Command</dt>
                 <dd class="col-sm-9"><code>{{ $run->command }}</code></dd>
                 <dt class="col-sm-3">Status</dt>
                 <dd class="col-sm-9">@include('admin.partials.status-badge', ['label' => $run->statusLabel(), 'tone' => $run->statusTone()])</dd>
-                <dt class="col-sm-3">Summary</dt>
+                <dt class="col-sm-3">What happened</dt>
                 <dd class="col-sm-9">{{ $run->summary ?: 'No execution summary was recorded.' }}</dd>
                 <dt class="col-sm-3">Started</dt>
                 <dd class="col-sm-9">{{ $run->started_at?->timezone(config('app.timezone'))->format($datetimeFormat) ?: '—' }}</dd>
@@ -47,10 +48,11 @@
         <div class="card-body">
             @php $counts = $run->executionCounts(); @endphp
             <div class="row mb-3">
-                <div class="col-sm-3"><strong>Processed</strong><div>{{ $counts['processed'] === null ? '—' : number_format($counts['processed']) }}</div></div>
-                <div class="col-sm-3"><strong>Successful</strong><div>{{ $counts['successful'] === null ? '—' : number_format($counts['successful']) }}</div></div>
-                <div class="col-sm-3"><strong>Skipped</strong><div>{{ $counts['skipped'] === null ? '—' : number_format($counts['skipped']) }}</div></div>
-                <div class="col-sm-3"><strong>Failed</strong><div>{{ $counts['failed'] === null ? '—' : number_format($counts['failed']) }}</div></div>
+                <div class="col-sm-2"><strong>Processed</strong><div>{{ $counts['processed'] === null ? '—' : number_format($counts['processed']) }}</div></div>
+                <div class="col-sm-2"><strong>Eligible</strong><div>{{ $counts['eligible'] === null ? '—' : number_format($counts['eligible']) }}</div></div>
+                <div class="col-sm-3"><strong>Sent / completed</strong><div>{{ $counts['successful'] === null ? '—' : number_format($counts['successful']) }}</div></div>
+                <div class="col-sm-2"><strong>Skipped</strong><div>{{ $counts['skipped'] === null ? '—' : number_format($counts['skipped']) }}</div></div>
+                <div class="col-sm-2"><strong>Failed</strong><div>{{ $counts['failed'] === null ? '—' : number_format($counts['failed']) }}</div></div>
             </div>
             @if($detailRows !== [])
                 <div class="table-responsive">

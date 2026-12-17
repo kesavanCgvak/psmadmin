@@ -8,11 +8,18 @@
     <div class="psm-top">
         <div>
             <h1>Dashboard</h1>
-            <p>Platform growth, subscriptions, marketplace demand, and integration health. Dates are UTC.</p>
+            <p>Platform growth, subscriptions, marketplace demand, referrals, and integration health. Dates are UTC.</p>
         </div>
+        @php
+            $referralQuery = array_filter([
+                'referral_q' => $referrals['filters']['q'] ?? '',
+                'referral_status' => $referrals['filters']['status'] ?? '',
+                'referral_company' => $referrals['filters']['company'] ?? '',
+            ], fn ($value) => $value !== '' && $value !== null);
+        @endphp
         <nav class="psm-ranges" aria-label="Dashboard date range">
             @foreach($rangeOptions as $key => $label)
-                <a href="{{ route('dashboard', ['range' => $key]) }}" @class(['is-active' => $range === $key]) @if($range === $key) aria-current="page" @endif>{{ $label }}</a>
+                <a href="{{ route('dashboard', array_merge(['range' => $key], $referralQuery)) }}" @class(['is-active' => $range === $key]) @if($range === $key) aria-current="page" @endif>{{ $label }}</a>
             @endforeach
         </nav>
     </div>
@@ -349,6 +356,8 @@
             </div>
         </section>
 
+        @include('dashboard.referrals')
+
         <section class="psm-grid psm-grid-2">
             <article class="psm-card">
                 <div class="psm-section-head">
@@ -426,6 +435,7 @@
         .psm-banner { display: flex; gap: 12px; align-items: flex-start; background: #fff7ed; border: 1px solid #fdba74; color: #9a3412; border-radius: 12px; padding: 14px 16px; }
         .psm-kpis, .psm-grid { display: grid; gap: 16px; }
         .psm-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+        .psm-kpis.psm-kpis-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
         .psm-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
         .psm-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .psm-kpi, .psm-card { background: #fff; border: 1px solid #e6edf7; border-radius: 14px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.04); }
@@ -480,11 +490,24 @@
         .psm-table th, .psm-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eef2f7; white-space: nowrap; }
         .psm-table th { color: #64748b; font-size: 0.78rem; text-transform: uppercase; }
         .psm-warn { color: #c2410c; font-weight: 700; }
+        .psm-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-top: 12px; }
+        .psm-filters label { display: flex; flex-direction: column; gap: 4px; color: #64748b; font-size: 0.75rem; font-weight: 700; flex: 1 1 180px; }
+        .psm-filters label span { text-transform: uppercase; letter-spacing: .03em; }
+        .psm-filters input, .psm-filters select { border: 1px solid #dbe3f0; border-radius: 10px; padding: 8px 10px; color: #0f172a; background: #fff; font-weight: 600; }
+        .psm-filters button, .psm-filter-clear { border-radius: 10px; padding: 8px 14px; font-weight: 700; }
+        .psm-filters button { background: #1d4ed8; color: #fff; border: 0; }
+        .psm-filter-clear { background: #fff; color: #1e3a8a; border: 1px solid #dbe3f0; }
+        .psm-status { border-radius: 999px; padding: 2px 8px; font-size: 0.75rem; font-weight: 700; }
+        .psm-status-registered { background: #dcfce7; color: #15803d; }
+        .psm-status-cancelled { background: #f1f5f9; color: #475569; }
+        .psm-status-other { background: #eff6ff; color: #1d4ed8; }
+        .psm-table td.psm-wrap { white-space: normal; min-width: 180px; }
+        .psm-pagination { margin-top: 8px; }
         @media (max-width: 1199px) {
-            .psm-kpis, .psm-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .psm-kpis, .psm-kpis.psm-kpis-3, .psm-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         }
         @media (max-width: 767px) {
-            .psm-kpis, .psm-grid-3, .psm-grid-2 { grid-template-columns: 1fr; }
+            .psm-kpis, .psm-kpis.psm-kpis-3, .psm-grid-3, .psm-grid-2 { grid-template-columns: 1fr; }
             .psm-rank li { align-items: flex-start; flex-wrap: wrap; }
             .psm-rank-qty { margin-left: 0; text-align: left; }
             .psm-list li { flex-direction: column; }
@@ -643,6 +666,12 @@
             series('chartLogins', 'line', charts.login_trend, [
                 { label: 'Web', data: charts.login_trend.web, borderColor: '#2563eb', backgroundColor: 'rgba(37, 99, 235, 0.08)', fill: false, lineTension: 0.2, borderWidth: 2, pointBackgroundColor: '#2563eb' },
                 { label: 'API', data: charts.login_trend.api, borderColor: '#0ea5e9', backgroundColor: 'rgba(14, 165, 233, 0.08)', fill: false, lineTension: 0.2, borderWidth: 2, pointBackgroundColor: '#0ea5e9' }
+            ]);
+
+            var referralChart = @json($referrals['chart']);
+            series('chartReferralTrend', 'bar', referralChart, [
+                { label: 'Referrals recorded', data: referralChart.created, backgroundColor: '#93c5fd' },
+                { label: 'Successful registrations', data: referralChart.successful, backgroundColor: '#1d4ed8' }
             ]);
         })();
     </script>

@@ -37,11 +37,21 @@ class DashboardController extends Controller
             }
         }
 
+        // Kept outside the summary cache so referral search does not change
+        // cached business totals or serve another admin's filtered history.
+        $referrals = $this->dashboardService->referralAnalytics($range, [
+            'q' => $request->query('referral_q'),
+            'status' => $request->query('referral_status'),
+            'company' => $request->query('referral_company'),
+            'page' => $request->query('referral_page', 1),
+        ]);
+
         return view('dashboard', [
             'dashboard' => $dashboard,
             'range' => $range,
             'rangeOptions' => AdminDashboardService::RANGES,
             'monitoring' => $monitoring,
+            'referrals' => $referrals,
         ]);
     }
 }

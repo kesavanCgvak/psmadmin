@@ -71,7 +71,7 @@ class ScheduledTaskRun extends Model
     }
 
     /**
-     * @return array{processed: ?int, successful: ?int, skipped: ?int, failed: ?int}
+     * @return array{processed: ?int, successful: ?int, skipped: ?int, failed: ?int, eligible: ?int}
      */
     public function executionCounts(): array
     {

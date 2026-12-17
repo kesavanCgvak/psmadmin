@@ -42,7 +42,7 @@ class ScheduledTaskExecutionReport
                 return;
             }
 
-            $metrics = $this->metrics;
+            $metrics = ScheduledTaskCatalog::stamp($this->metrics, $command);
             unset($metrics['_outcome']);
             if ($this->errors !== []) {
                 $metrics['errors'] = $this->errors;

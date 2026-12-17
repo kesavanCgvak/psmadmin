@@ -38,9 +38,18 @@ class ScheduledTaskRunController extends Controller
             ->orderBy('command')
             ->pluck('command');
 
+        $names = $commands->mapWithKeys(fn (string $command) => [$command => ScheduledTaskCatalog::name($command)]);
+        $duplicateNames = $names->countBy()->filter(fn (int $count) => $count > 1);
+
         return view('admin.monitoring.tasks.index', [
             'runs' => $runs,
             'commands' => $commands,
+            'commandOptions' => $commands->map(function (string $command) use ($names, $duplicateNames) {
+                $name = $names[$command];
+                $label = isset($duplicateNames[$name]) ? $name.' ('.$command.')' : $name;
+
+                return ['value' => $command, 'label' => $label];
+            })->all(),
             'statuses' => [
                 ScheduledTaskRun::STATUS_STARTED,
                 ScheduledTaskRun::STATUS_SUCCESS,
@@ -60,9 +69,15 @@ class ScheduledTaskRunController extends Controller
             ->orderByDesc('finished_at')
             ->first();
 
+        $job = ScheduledTaskCatalog::resolve(
+            $scheduledTaskRun->command,
+            is_array($scheduledTaskRun->metrics) ? $scheduledTaskRun->metrics : null
+        );
+
         return view('admin.monitoring.tasks.show', [
             'run' => $scheduledTaskRun,
-            'taskName' => ScheduledTaskCatalog::name($scheduledTaskRun->command),
+            'job' => $job,
+            'taskName' => $job['name'],
             'lastSuccess' => $lastSuccess,
             'detailRows' => ScheduledTaskMetrics::detailRows($scheduledTaskRun->command, $scheduledTaskRun->metrics),
             'metricErrors' => ScheduledTaskMetrics::errors($scheduledTaskRun->metrics),
