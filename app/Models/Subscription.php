@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -47,6 +48,48 @@ class Subscription extends Model
     public function trialIncentiveGrants()
     {
         return $this->hasMany(SubscriptionTrialIncentiveGrant::class);
+    }
+
+    /**
+     * Paid or current trial subscriptions whose user still exists.
+     * Expired trials and deleted users stay in the table but leave the active book.
+     */
+    public function scopeWhereUserExists(Builder $query): Builder
+    {
+        return $query->whereExists(function ($subquery) {
+            $subquery->selectRaw('1')
+                ->from('users')
+                ->whereColumn('users.id', 'subscriptions.user_id');
+        });
+    }
+
+    public function scopeActivePaid(Builder $query): Builder
+    {
+        return $query->where('stripe_status', 'active')->whereUserExists();
+    }
+
+    public function scopeCurrentTrial(Builder $query): Builder
+    {
+        return $query->where('stripe_status', 'trialing')
+            ->where(function (Builder $trial) {
+                $trial->whereNull('trial_ends_at')
+                    ->orWhere('trial_ends_at', '>', now());
+            })
+            ->whereUserExists();
+    }
+
+    public function scopeInForce(Builder $query): Builder
+    {
+        return $query->where(function (Builder $book) {
+            $book->where('stripe_status', 'active')
+                ->orWhere(function (Builder $trial) {
+                    $trial->where('stripe_status', 'trialing')
+                        ->where(function (Builder $ends) {
+                            $ends->whereNull('trial_ends_at')
+                                ->orWhere('trial_ends_at', '>', now());
+                        });
+                });
+        })->whereUserExists();
     }
 
     public function isActive(): bool

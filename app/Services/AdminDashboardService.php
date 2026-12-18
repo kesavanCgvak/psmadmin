@@ -110,6 +110,8 @@ class AdminDashboardService
             ->selectRaw('COUNT(*) as total')
             ->groupBy('stripe_status')
             ->pluck('total', 'stripe_status');
+        $subscriptionStatus['active'] = Subscription::query()->activePaid()->count();
+        $subscriptionStatus['trialing'] = Subscription::query()->currentTrial()->count();
 
         return [
             'range' => [
@@ -204,8 +206,8 @@ class AdminDashboardService
             $this->kpi(
                 'Trial subscriptions',
                 (int) ($subscriptionStatus['trialing'] ?? 0),
-                'Status trialing. Not included in plan value.',
-                route('admin.subscriptions.index', ['status' => 'trialing']),
+                'Current trials with a live user. Expired trials are excluded.',
+                route('admin.subscriptions.index', ['book' => 'current_trial']),
                 'fa-hourglass-half',
                 'amber',
                 'Current'
@@ -276,15 +278,15 @@ class AdminDashboardService
             }
         }
 
-        $accountTypes = DB::table('subscriptions')
-            ->whereIn('stripe_status', ['active', 'trialing'])
+        $accountTypes = Subscription::query()
+            ->inForce()
             ->select('account_type')
             ->selectRaw('COUNT(*) as total')
             ->groupBy('account_type')
             ->pluck('total', 'account_type');
 
-        $plans = DB::table('subscriptions')
-            ->whereIn('stripe_status', ['active', 'trialing'])
+        $plans = Subscription::query()
+            ->inForce()
             ->select('plan_name', 'account_type')
             ->selectRaw('COUNT(*) as total')
             ->groupBy('plan_name', 'account_type')
@@ -303,7 +305,7 @@ class AdminDashboardService
                 'current_period_end',
             ])
             ->with(['company:id,name', 'user:id,username'])
-            ->whereIn('stripe_status', ['active', 'trialing'])
+            ->inForce()
             ->where(function ($query) use ($until) {
                 $query->whereBetween('current_period_end', [now(), $until])
                     ->orWhereBetween('trial_ends_at', [now(), $until]);
@@ -339,17 +341,26 @@ class AdminDashboardService
                 'label' => $row->plan_name.' ('.$row->account_type.')',
                 'count' => (int) $row->total,
             ])->all(),
-            'active_mrr' => $this->planValue('active', $symbols),
-            'trial_value' => $this->planValue('trialing', $symbols),
+            'active_mrr' => $this->planValue('activePaid', $symbols),
+            'trial_value' => $this->planValue('currentTrial', $symbols),
             'expiring' => $expiring,
             'trend_note' => 'Registration trend counts subscriptions created in '.$start->format('M j, Y').' – '.($end->gt(now()) ? now()->format('M j, Y') : $end->format('M j, Y')).' UTC, including ones that later changed status.',
         ];
     }
 
-    private function planValue(string $status, $symbols): array
+    /**
+     * Paid monthly revenue, using the same interval rules as the dashboard MRR card.
+     * Month and year are normalized. Any other interval is returned separately.
+     */
+    public function paidMonthlyRevenue(): array
     {
-        $rows = DB::table('subscriptions')
-            ->where('stripe_status', $status)
+        return $this->planValue('activePaid', DB::table('currencies')->pluck('symbol', 'code'));
+    }
+
+    private function planValue(string $scope, $symbols): array
+    {
+        $rows = Subscription::query()
+            ->{$scope}()
             ->selectRaw('currency, `interval` as billing_interval, SUM(amount) as amount')
             ->groupByRaw('currency, `interval`')
             ->get();
@@ -883,8 +894,8 @@ class AdminDashboardService
             }
         }
 
-        $plans = DB::table('subscriptions')
-            ->whereIn('stripe_status', ['active', 'trialing'])
+        $plans = Subscription::query()
+            ->inForce()
             ->select('plan_name')
             ->selectRaw('COUNT(*) as total')
             ->groupBy('plan_name')
@@ -1034,7 +1045,8 @@ class AdminDashboardService
 
     private function bucketLabels(array $buckets): array
     {
-        return array_map(fn ($bucket) => $bucket['label'], $buckets);
+        // Date keys must not survive JSON encoding, or Chart.js calls .slice() on an object.
+        return array_values(array_map(fn ($bucket) => $bucket['label'], $buckets));
     }
 
     private function buckets(Carbon $start, Carbon $end): array

@@ -72,9 +72,9 @@ return [
     */
 
     'logo' => '<b>PSM</b> Admin',
-    'logo_img' => 'images/logo-white.png',
-    'logo_img_class' => 'brand-image',
-    'logo_img_xl' => null,
+    'logo_img' => 'images/logo-mark.png',
+    'logo_img_class' => 'brand-image-xl',
+    'logo_img_xl' => 'images/logo-white.png',
     'logo_img_xl_class' => 'brand-image-xs',
     'logo_img_alt' => 'PSM Logo',
 
@@ -363,6 +363,7 @@ return [
                 [
                     'text' => 'Companies',
                     'route' => 'admin.companies.index',
+                    'active' => ['admin/companies', 'admin/companies/*'],
                     'icon' => 'fas fa-fw fa-building',
                 ],
                 [

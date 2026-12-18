@@ -122,10 +122,31 @@ a {
     border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
     color: #fff !important;
     font-weight: 700;
+    overflow: hidden;
 }
 
 .brand-link .brand-text {
     color: #fff !important;
+}
+
+.brand-link.logo-switch {
+    min-height: 3.5rem;
+}
+
+.brand-link .logo-xl {
+    max-height: 40px;
+    max-width: calc(100% - 1.25rem);
+    width: auto;
+    object-fit: contain;
+    object-position: left center;
+}
+
+.brand-link .logo-xs {
+    max-height: 34px;
+    max-width: 2.4rem;
+    width: auto;
+    object-fit: contain;
+    object-position: left center;
 }
 
 .sidebar {
@@ -575,6 +596,34 @@ table.dataTable.dtr-inline.collapsed > tbody > tr > th.dtr-control:before {
 
 .table-responsive {
     border: 0;
+    max-width: 100%;
+}
+
+.card,
+.card-body,
+.dataTables_wrapper {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.dataTables_wrapper {
+    overflow-x: auto;
+}
+
+table.dataTable td,
+table.dataTable th {
+    vertical-align: middle;
+}
+
+#companiesTable td,
+#productsTable td,
+#subscriptions-table td {
+    white-space: normal;
+}
+
+#productsTableScroll {
+    max-width: 100%;
+    overflow-x: auto;
 }
 
 /* Badges and status */
@@ -956,6 +1005,30 @@ code,
 .psm-card h3,
 .psm-work h3 { margin: 0; color: var(--psm-text); font-weight: 700; }
 .psm-section h2 { font-size: 1.2rem; }
+.psm-card-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.psm-kpis.psm-kpis-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.psm-subhead { margin-top: 16px !important; font-size: 1rem; color: var(--psm-text); }
+.psm-list a,
+.psm-activity a,
+.psm-rank a,
+.psm-section-head a,
+.psm-card > a,
+.psm-stat-row a { font-weight: 700; }
+.psm-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-top: 12px; }
+.psm-filters label { display: flex; flex-direction: column; gap: 4px; color: var(--psm-text-muted); font-size: 0.75rem; font-weight: 700; flex: 1 1 180px; }
+.psm-filters label span { text-transform: uppercase; letter-spacing: .03em; }
+.psm-filters input,
+.psm-filters select { border: 1px solid var(--psm-border); border-radius: 10px; padding: 8px 10px; color: var(--psm-text); background: var(--psm-input); font-weight: 600; }
+.psm-filters button,
+.psm-filter-clear { border-radius: 10px; padding: 8px 14px; font-weight: 700; }
+.psm-filters button { background: var(--psm-primary); color: var(--psm-on-primary); border: 0; }
+.psm-filter-clear { background: var(--psm-surface); color: var(--psm-primary); border: 1px solid var(--psm-border); }
+.psm-status { border-radius: 999px; padding: 2px 8px; font-size: 0.75rem; font-weight: 700; }
+.psm-status-registered { background: var(--psm-success-bg); color: var(--psm-success); }
+.psm-status-cancelled { background: var(--psm-surface-2); color: var(--psm-text-muted); }
+.psm-status-other { background: var(--psm-info-bg); color: var(--psm-info); }
+.psm-table td.psm-wrap { white-space: normal; min-width: 180px; }
+.psm-pagination { margin-top: 8px; }
 .psm-stat-row div { padding: 10px 12px; }
 .psm-stat-row strong { font-size: 1.15rem; }
 .psm-chart { position: relative; height: 260px; }
@@ -1021,17 +1094,20 @@ code,
 
 @media (max-width: 1199px) {
     .psm-kpis,
+    .psm-kpis.psm-kpis-3,
     .psm-grid-3,
     .psm-work { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 767px) {
     .psm-kpis,
+    .psm-kpis.psm-kpis-3,
     .psm-grid-3,
     .psm-grid-2,
     .psm-work { grid-template-columns: 1fr; }
     .psm-rank li,
     .psm-list li { align-items: flex-start; flex-wrap: wrap; }
+    .psm-list li { flex-direction: column; }
     .psm-rank-qty { margin-left: 0; text-align: left; }
     .content-header h1 { font-size: 1.35rem; }
     .card-header { flex-wrap: wrap; }
@@ -1192,10 +1268,15 @@ table .psm-row-actions .btn,
 
 .psm-row-actions .btn-primary,
 .psm-row-actions .btn-success,
-.psm-row-actions .btn-secondary,
 .psm-row-action.btn-primary,
-.psm-row-action.btn-success,
+.psm-row-action.btn-success {
+    color: #fff !important;
+}
+
+.psm-row-actions .btn-secondary,
 .psm-row-action.btn-secondary {
+    background: #334155;
+    border-color: #334155;
     color: #fff !important;
 }
 

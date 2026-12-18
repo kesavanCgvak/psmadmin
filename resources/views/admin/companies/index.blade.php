@@ -34,6 +34,7 @@
             </div>
         </div>
         <div class="card-body">
+            <div class="table-responsive">
             <table id="companiesTable" class="table table-bordered table-striped">
                 <thead>
                     <tr>
@@ -170,6 +171,7 @@
                     @endforeach
                 </tbody>
             </table>
+            </div>
         </div>
     </div>
 @stop
@@ -188,8 +190,9 @@
                 "columnDefs": [
                     { "orderable": false, "targets": [0, 10, 11] },
                     { "responsivePriority": 1, "targets": 2 },
-                    { "responsivePriority": 2, "targets": 3 },
-                    { "responsivePriority": 3, "targets": 11 }
+                    { "responsivePriority": 2, "targets": 11 },
+                    { "responsivePriority": 3, "targets": 3 },
+                    { "responsivePriority": 10001, "targets": [5, 6, 8, 9] }
                 ]
             });
 

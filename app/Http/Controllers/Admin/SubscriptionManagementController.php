@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Subscription;
+use App\Services\AdminDashboardService;
 use App\Services\StripeSubscriptionService;
 use App\Services\TrialIncentiveService;
 use Illuminate\Http\Request;
@@ -15,12 +16,16 @@ class SubscriptionManagementController extends Controller
 
     protected $trialIncentiveService;
 
+    protected $dashboardService;
+
     public function __construct(
         StripeSubscriptionService $stripeService,
-        TrialIncentiveService $trialIncentiveService
+        TrialIncentiveService $trialIncentiveService,
+        AdminDashboardService $dashboardService
     ) {
         $this->stripeService = $stripeService;
         $this->trialIncentiveService = $trialIncentiveService;
+        $this->dashboardService = $dashboardService;
     }
 
     /**
@@ -31,8 +36,13 @@ class SubscriptionManagementController extends Controller
         // Build query with filters
         $query = Subscription::with(['user.profile', 'user.company']);
 
-        // Filter by status
-        if ($request->filled('status') && $request->status !== 'all') {
+        // The dashboard trial KPI asks for current trials only. The status
+        // dropdown still filters the raw Stripe status, so expired trials remain
+        // available from the normal listing.
+        $statusFilter = $request->filled('status') && $request->status !== 'all';
+        if ($request->input('book') === 'current_trial' && ! $statusFilter) {
+            $query->currentTrial();
+        } elseif ($statusFilter) {
             $query->where('stripe_status', $request->status);
         }
 
@@ -51,7 +61,7 @@ class SubscriptionManagementController extends Controller
             if ($request->payment_status === 'failed') {
                 $query->whereIn('stripe_status', ['past_due', 'unpaid']);
             } elseif ($request->payment_status === 'active') {
-                $query->whereIn('stripe_status', ['active', 'trialing']);
+                $query->inForce();
             }
         }
 
@@ -82,15 +92,24 @@ class SubscriptionManagementController extends Controller
         // Paginate results
         $subscriptions = $query->paginate(25)->withQueryString();
 
-        // Calculate statistics
+        $revenue = $this->dashboardService->paidMonthlyRevenue();
+        $revenueDisplay = $revenue['totals'] === []
+            ? '$0.00'
+            : collect($revenue['totals'])->pluck('amount')->implode(' · ');
+        $revenueUnnormalized = collect($revenue['unnormalized'])
+            ->map(fn (array $money) => $money['amount'].' uses interval “'.$money['interval'].'” and is not included in MRR.')
+            ->all();
+
+        // Calculate statistics. Same book as the dashboard: paid active rows and
+        // current trials, both requiring a user that still exists.
         $stats = [
             'total' => Subscription::count(),
-            'active' => Subscription::whereIn('stripe_status', ['active', 'trialing'])->count(),
-            'trialing' => Subscription::where('stripe_status', 'trialing')->count(),
+            'active' => Subscription::query()->activePaid()->count(),
+            'trialing' => Subscription::query()->currentTrial()->count(),
             'payment_failed' => Subscription::whereIn('stripe_status', ['past_due', 'unpaid'])->count(),
             'canceled' => Subscription::where('stripe_status', 'canceled')->count(),
-            'total_revenue' => Subscription::whereIn('stripe_status', ['active', 'trialing'])
-                ->sum('amount'),
+            'revenue_display' => $revenueDisplay,
+            'revenue_unnormalized' => $revenueUnnormalized,
         ];
 
         // Get unique values for filters

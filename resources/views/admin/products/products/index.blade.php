@@ -926,7 +926,8 @@
                     { "responsivePriority": 1, "targets": 0 },
                     { "responsivePriority": 2, "targets": 3 },
                     { "responsivePriority": 3, "targets": 11 },
-                    { "responsivePriority": 4, "targets": [3, 4] }
+                    { "responsivePriority": 4, "targets": [2, 4] },
+                    { "responsivePriority": 10001, "targets": [5, 6, 7, 8, 10] }
                 ],
                 "order": [[1, "desc"]], // Sort by ID descending by default
                 "pageLength": 25,

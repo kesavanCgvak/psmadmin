@@ -42,7 +42,7 @@
             <div class="small-box bg-success">
                 <div class="inner">
                     <h3>{{ $stats['active'] }}</h3>
-                    <p>Active Subscriptions</p>
+                    <p>Active paid</p>
                 </div>
                 <div class="icon">
                     <i class="fas fa-check-circle"></i>
@@ -53,7 +53,7 @@
             <div class="small-box bg-primary">
                 <div class="inner">
                     <h3>{{ $stats['trialing'] }}</h3>
-                    <p>Trialing</p>
+                    <p>Current trials</p>
                 </div>
                 <div class="icon">
                     <i class="fas fa-clock"></i>
@@ -88,8 +88,11 @@
         <div class="col-lg-6 col-12">
             <div class="small-box bg-secondary">
                 <div class="inner">
-                    <h3>${{ number_format($stats['total_revenue'], 2) }}</h3>
-                    <p>Monthly Revenue (Active)</p>
+                    <h3>{{ $stats['revenue_display'] }}</h3>
+                    <p>Monthly revenue (paid)</p>
+                    @foreach($stats['revenue_unnormalized'] as $line)
+                        <p class="small mb-0">{{ $line }}</p>
+                    @endforeach
                 </div>
                 <div class="icon">
                     <i class="fas fa-dollar-sign"></i>
@@ -98,9 +101,15 @@
         </div>
     </div>
 
+    <p class="text-muted mb-3">Expired trials and subscriptions whose user was deleted stay in the list. They are left out of the active, trial, and revenue figures.</p>
+
     <!-- Filters Section -->
     <x-admin.collapsible-filters class="mb-3">
             <form method="GET" action="{{ route('admin.subscriptions.index') }}" id="filterForm" class="mb-0 p-3 border rounded bg-light">
+                @if(request('book') === 'current_trial' && (!request('status') || request('status') === 'all'))
+                    <input type="hidden" name="book" value="current_trial">
+                    <p class="text-muted">Showing current trials with a live user. Expired trials remain on the full list, and under Status → Trialing.</p>
+                @endif
                 <div class="row">
                     <div class="col-md-3">
                         <div class="form-group">
@@ -297,13 +306,20 @@
     <script>
         $(document).ready(function() {
             $('#subscriptions-table').DataTable({
-                'paging': false,
-                'lengthChange': false,
-                'searching': false,
-                'ordering': true,
-                'info': false,
-                'autoWidth': false,
-                'order': [[0, 'desc']]
+                paging: false,
+                lengthChange: false,
+                searching: false,
+                ordering: true,
+                info: false,
+                autoWidth: false,
+                responsive: true,
+                order: [[0, 'desc']],
+                columnDefs: [
+                    { responsivePriority: 1, targets: 1 },
+                    { responsivePriority: 2, targets: 4 },
+                    { responsivePriority: 3, targets: -1 },
+                    { responsivePriority: 10001, targets: [6, 7, 8] }
+                ]
             });
         });
     </script>
