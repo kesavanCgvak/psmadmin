@@ -53,6 +53,8 @@ class HireHopService
 
     private string $categoriesListPath;
 
+    private string $categoriesSavePath;
+
     private int $categoriesHireDocType;
 
     private string $integrationCategoriesPath;
@@ -139,6 +141,9 @@ class HireHopService
         );
         $this->categoriesListPath = $this->normalizePath(
             (string) config('hirehop.categories_list_path', '/php_functions/categories_list.php')
+        );
+        $this->categoriesSavePath = $this->normalizePath(
+            (string) config('hirehop.categories_save_path', '/php_functions/categories_save.php')
         );
         $this->categoriesHireDocType = max(0, (int) config('hirehop.categories_hire_doc_type', 2));
         $this->integrationCategoriesPath = $this->normalizePath(
@@ -691,6 +696,50 @@ class HireHopService
         }
 
         return $result;
+    }
+
+    /**
+     * Case- and whitespace-insensitive match for the shared import category name.
+     * Internal whitespace is collapsed. This is not used for other category names.
+     */
+    public static function isPsmImportCategoryName(string $name): bool
+    {
+        $normalized = preg_replace('/\s+/u', ' ', trim($name));
+
+        return is_string($normalized) && strcasecmp($normalized, 'PSM Import') === 0;
+    }
+
+    /**
+     * Create the provider's rental-stock "PSM Import" category.
+     *
+     * POST /php_functions/categories_save.php. The new id is taken only from
+     * the documented `changed` category. An error, a malformed body, or a
+     * missing id throws and must not be replaced with a guessed id.
+     */
+    public function createPsmImportCategory(): string
+    {
+        $payload = $this->request('POST', $this->categoriesSavePath, [], [
+            'ID' => 0,
+            'NAME' => 'PSM Import',
+            'NOTE' => 'Created automatically by PSM for imported equipment',
+            'ICON' => 0,
+            'IS_CONSUMABLE' => 0,
+            'IS_STOCK' => 1,
+            'IS_LABOUR' => 0,
+        ], false, false);
+
+        $categoryId = $this->categoryIdFromChanged($payload);
+        if ($categoryId === null || $categoryId === '0') {
+            throw new HireHopApiException(
+                'HireHop category was saved but no category ID was returned.',
+                502,
+                'INVALID_RESPONSE'
+            );
+        }
+
+        $this->rememberHireStockCategory($categoryId);
+
+        return $categoryId;
     }
 
     /**
@@ -1476,6 +1525,76 @@ class HireHopService
         }
 
         return $payload['error'];
+    }
+
+    /**
+     * Documented categories_save response: `changed` is a list of category objects
+     * (or one object) with ID. `positions` is only a tree index and is not an id source.
+     */
+    private function categoryIdFromChanged(array $payload): ?string
+    {
+        if (!array_key_exists('changed', $payload) || !is_array($payload['changed'])) {
+            return null;
+        }
+
+        $changed = $payload['changed'];
+        $rows = array_is_list($changed) ? $changed : [$changed];
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+
+            $name = $this->text($row['NAME'] ?? ($row['name'] ?? null));
+            if ($name !== null && $name !== '' && !self::isPsmImportCategoryName($name)) {
+                continue;
+            }
+
+            $id = $this->scalarId($row['ID'] ?? ($row['id'] ?? null));
+            if ($id !== null && $id !== '0') {
+                return $id;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Keep the new rental category on this company's categories_list cache so the
+     * next stock item reuses it. The cache key already includes company id.
+     */
+    private function rememberHireStockCategory(string $categoryId): void
+    {
+        $cacheSeconds = max(0, (int) config('hirehop.categories_cache_seconds', 120));
+        $cacheKey = $this->cacheKey('categories', [$this->categoriesHireDocType]);
+        if ($cacheSeconds < 1) {
+            Cache::forget($cacheKey);
+
+            return;
+        }
+
+        $cached = Cache::get($cacheKey);
+        if (!is_array($cached) || !is_array($cached['categories'] ?? null)) {
+            return;
+        }
+
+        foreach ($cached['categories'] as $category) {
+            if (is_array($category) && (string) ($category['id'] ?? '') === $categoryId) {
+                return;
+            }
+        }
+
+        $cached['categories'][] = [
+            'id' => $categoryId,
+            'name' => 'PSM Import',
+            'parent_id' => null,
+            'lft' => null,
+            'rgt' => null,
+            'is_leaf' => true,
+            'is_stock' => true,
+            'is_labour' => false,
+            'is_consumable' => false,
+        ];
+        Cache::put($cacheKey, $cached, $cacheSeconds);
     }
 
     /**

@@ -37,6 +37,13 @@ return [
     */
     'categories_list_path' => '/php_functions/categories_list.php',
 
+    /*
+    | Create a category. ID=0 inserts. The response category is `changed`
+    | (a list of category objects, each with ID). Documented on
+    | https://www.hirehop.com/api_documentation/ — Save a category.
+    */
+    'categories_save_path' => '/php_functions/categories_save.php',
+
     'categories_hire_doc_type' => 2,
 
     /*

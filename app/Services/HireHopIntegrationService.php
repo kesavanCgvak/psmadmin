@@ -968,6 +968,10 @@ class HireHopIntegrationService
      * Then unique PSM category/sub-category name match.
      * Then the sole IS_STOCK category when only one exists.
      * Never pick an arbitrary category when multiple hire-stock categories exist.
+     *
+     * When a stock item still has no suitable category, reuse or create that
+     * provider's rental "PSM Import" category. Configured ids, configured names,
+     * and ambiguous name matches still fail exactly as before.
      */
     public function resolveHireStockCategoryId(?Product $product = null): string
     {
@@ -978,6 +982,10 @@ class HireHopIntegrationService
         ));
 
         if ($hireCategories === []) {
+            if ($product !== null) {
+                return $this->psmImportCategoryId($listed['categories']);
+            }
+
             throw new HireHopApiException(
                 'No HireHop hire-stock categories (IS_STOCK) are available for stock creation.',
                 422,
@@ -1033,6 +1041,10 @@ class HireHopIntegrationService
             return (string) $hireCategories[0]['id'];
         }
 
+        if ($product !== null) {
+            return $this->psmImportCategoryId($listed['categories']);
+        }
+
         $names = array_values(array_filter(array_map(
             static fn (array $category): string => trim((string) ($category['name'] ?? '')),
             $hireCategories
@@ -1044,6 +1056,36 @@ class HireHopIntegrationService
             422,
             'AMBIGUOUS_HIRE_CATEGORY'
         );
+    }
+
+    /**
+     * Provider-scoped rental category named "PSM Import".
+     * A same-named category with IS_STOCK=0 is ignored. One stock match is reused.
+     * None is created on this company's HireHop account.
+     *
+     * @param  list<array{id: string, name: string, is_stock?: bool}>  $categories
+     */
+    private function psmImportCategoryId(array $categories): string
+    {
+        $matches = array_values(array_filter(
+            $categories,
+            static fn (array $category): bool => ($category['is_stock'] ?? false) === true
+                && HireHopService::isPsmImportCategoryName((string) ($category['name'] ?? ''))
+        ));
+
+        if (count($matches) === 1) {
+            return (string) $matches[0]['id'];
+        }
+
+        if (count($matches) > 1) {
+            throw new HireHopApiException(
+                'Multiple HireHop hire-stock categories are named "PSM Import".',
+                422,
+                'AMBIGUOUS_HIRE_CATEGORY'
+            );
+        }
+
+        return $this->api->createPsmImportCategory();
     }
 
     /**
